@@ -139,17 +139,29 @@ export default function ReportsView({
     }
   };
 
+  const exportedIdSet = React.useMemo(() => {
+    return api.getExportedIds ? api.getExportedIds() : new Set();
+  }, [allExpenses, reportData]);
+
+  const isItemExported = React.useCallback((e) => {
+    if (!e) return false;
+    if (e.is_exported) return true;
+    if (e.id && exportedIdSet.has(String(e.id))) return true;
+    if (e.zoho_journal_id && exportedIdSet.has(String(e.zoho_journal_id))) return true;
+    return false;
+  }, [exportedIdSet]);
+
   // 1. Client-derived live expenses from allExpenses (instant reflection of user actions)
   const clientFilteredExpenses = React.useMemo(() => {
     if (!allExpenses || allExpenses.length === 0) return [];
     return allExpenses.filter((e) => {
       // 1. Tab filter
       if (activeReportTab === 'report') {
-        if (!e.added_to_report || e.is_exported) return false;
+        if (!e.added_to_report || isItemExported(e)) return false;
       } else if (activeReportTab === 'exported') {
-        if (!e.is_exported) return false;
+        if (!isItemExported(e)) return false;
       } else if (activeReportTab === 'unreported') {
-        if (e.added_to_report || e.is_exported) return false;
+        if (e.added_to_report || isItemExported(e)) return false;
       }
 
       // 2. Employee filter
@@ -190,13 +202,13 @@ export default function ReportsView({
 
       return true;
     });
-  }, [allExpenses, activeReportTab, selectedEmployeeId, isAdmin, currentUser, employees, selectedProjectId, syncStatusFilter, startDate, endDate, search]);
+  }, [allExpenses, activeReportTab, isItemExported, selectedEmployeeId, isAdmin, currentUser, employees, selectedProjectId, syncStatusFilter, startDate, endDate, search]);
 
   const expenses = React.useMemo(() => {
     const serverList = (reportData?.expenses || []).filter((e) => {
-      if (activeReportTab === 'report') return e.added_to_report && !e.is_exported;
-      if (activeReportTab === 'exported') return e.is_exported;
-      if (activeReportTab === 'unreported') return !e.added_to_report && !e.is_exported;
+      if (activeReportTab === 'report') return e.added_to_report && !isItemExported(e);
+      if (activeReportTab === 'exported') return isItemExported(e);
+      if (activeReportTab === 'unreported') return !e.added_to_report && !isItemExported(e);
       return true;
     });
 
@@ -207,11 +219,11 @@ export default function ReportsView({
 
     let list = Array.from(map.values());
     if (activeReportTab === 'report') {
-      list = list.filter((e) => e.added_to_report && !e.is_exported);
+      list = list.filter((e) => e.added_to_report && !isItemExported(e));
     } else if (activeReportTab === 'exported') {
-      list = list.filter((e) => e.is_exported);
+      list = list.filter((e) => isItemExported(e));
     } else if (activeReportTab === 'unreported') {
-      list = list.filter((e) => !e.added_to_report && !e.is_exported);
+      list = list.filter((e) => !e.added_to_report && !isItemExported(e));
     }
 
     return list.sort((a, b) => {
@@ -406,6 +418,22 @@ export default function ReportsView({
 
       const exportedIds = targetExpenses.map((e) => e.id);
       const isExp = activeReportTab === 'exported';
+      const allTargetIds = targetExpenses.flatMap((e) => [e.id, e.zoho_journal_id].filter(Boolean));
+
+      // Update exported status across client app immediately if newly exported
+      if (!isExp) {
+        if (api.addExportedIds && allTargetIds.length > 0) {
+          api.addExportedIds(allTargetIds);
+        }
+        const targetReps = selectedReportIds.size > 0 ? selectedReports : reports;
+        for (const rep of targetReps) {
+          const matchedExpenses = rep.expenses.filter(e => exportedIds.some(id => String(id) === String(e.id)));
+          const allIds = matchedExpenses.flatMap(e => [e.id, e.zoho_journal_id].filter(Boolean));
+          if (allIds.length > 0 && onMarkSelectedExported) {
+            await onMarkSelectedExported(allIds, rep.reportNumber);
+          }
+        }
+      }
 
       const filters = {
         start_date: startDate || undefined,
@@ -419,23 +447,6 @@ export default function ReportsView({
       };
 
       await api.downloadCsvReport(filters, targetExpenses);
-      
-      // Update exported status across client app immediately if newly exported
-      if (!isExp) {
-        const targetReps = selectedReportIds.size > 0 ? selectedReports : reports;
-        for (const rep of targetReps) {
-          const matchedExpenses = rep.expenses.filter(e => exportedIds.includes(e.id));
-          const allIds = matchedExpenses.flatMap(e => [e.id, e.zoho_journal_id].filter(Boolean));
-          if (allIds.length > 0) {
-            if (api.addExportedIds) {
-              api.addExportedIds(allIds);
-            }
-            if (onMarkSelectedExported) {
-              await onMarkSelectedExported(allIds, rep.reportNumber);
-            }
-          }
-        }
-      }
 
       setSelectedReportIds(new Set());
       setActionFeedback({
@@ -446,9 +457,7 @@ export default function ReportsView({
       });
       setTimeout(() => setActionFeedback(null), 4000);
 
-      // Immediately refresh data to reflect exported state
       await fetchReport();
-      if (onRefreshData) onRefreshData();
     } catch (err) {
       setActionFeedback({ type: 'error', msg: `Download failed: ${err.message}` });
       setTimeout(() => setActionFeedback(null), 4000);
@@ -478,6 +487,22 @@ export default function ReportsView({
     try {
       const exportedIds = targetExpenses.map((e) => e.id);
       const isExp = activeReportTab === 'exported';
+      const allTargetIds = targetExpenses.flatMap((e) => [e.id, e.zoho_journal_id].filter(Boolean));
+
+      // Update exported status across client app immediately if newly exported
+      if (!isExp) {
+        if (api.addExportedIds && allTargetIds.length > 0) {
+          api.addExportedIds(allTargetIds);
+        }
+        const targetReps = selectedReportIds.size > 0 ? selectedReports : reports;
+        for (const rep of targetReps) {
+          const matchedExpenses = rep.expenses.filter(e => exportedIds.some(id => String(id) === String(e.id)));
+          const allIds = matchedExpenses.flatMap(e => [e.id, e.zoho_journal_id].filter(Boolean));
+          if (allIds.length > 0 && onMarkSelectedExported) {
+            await onMarkSelectedExported(allIds, rep.reportNumber);
+          }
+        }
+      }
 
       const filters = {
         start_date: startDate || undefined,
@@ -492,23 +517,6 @@ export default function ReportsView({
 
       await api.downloadPdfReport(filters, targetExpenses);
 
-      // Update exported status across client app immediately if newly exported
-      if (!isExp) {
-        const targetReps = selectedReportIds.size > 0 ? selectedReports : reports;
-        for (const rep of targetReps) {
-          const matchedExpenses = rep.expenses.filter(e => exportedIds.includes(e.id));
-          const allIds = matchedExpenses.flatMap(e => [e.id, e.zoho_journal_id].filter(Boolean));
-          if (allIds.length > 0) {
-            if (api.addExportedIds) {
-              api.addExportedIds(allIds);
-            }
-            if (onMarkSelectedExported) {
-              await onMarkSelectedExported(allIds, rep.reportNumber);
-            }
-          }
-        }
-      }
-
       setSelectedReportIds(new Set());
       setActionFeedback({
         type: 'success',
@@ -518,9 +526,7 @@ export default function ReportsView({
       });
       setTimeout(() => setActionFeedback(null), 4500);
 
-      // Immediately refresh data so newly exported items move to Exported Archive
       await fetchReport();
-      if (onRefreshData) onRefreshData();
     } catch (err) {
       console.error('Failed to export PDF:', err);
       setActionFeedback({ type: 'error', msg: `Download failed: ${err.message}` });

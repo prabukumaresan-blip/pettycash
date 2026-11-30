@@ -1219,7 +1219,7 @@ const db = {
     }
     const store = loadLocalData();
     return store.expenses.find(e => 
-      e.id === id || 
+      String(e.id) === String(id) || 
       (e.zoho_journal_id && String(e.zoho_journal_id) === String(id)) ||
       (e.invoice_number && String(e.invoice_number) === String(id))
     );

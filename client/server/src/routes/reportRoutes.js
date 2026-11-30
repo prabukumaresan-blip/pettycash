@@ -393,6 +393,10 @@ router.post('/export/pdf', handlePdfExport);
 
 // POST /api/reports/mark-exported - Explicitly mark expenses as exported in report
 router.post('/mark-exported', async (req, res) => {
+  res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate, max-age=0');
+  res.setHeader('Pragma', 'no-cache');
+  res.setHeader('Expires', '0');
+
   try {
     const { expense_ids, report_id } = req.body;
     if (!Array.isArray(expense_ids) || expense_ids.length === 0) {
@@ -401,23 +405,27 @@ router.post('/mark-exported', async (req, res) => {
 
     const now = new Date().toISOString();
     const exportDateStr = now.substring(0, 10).replace(/-/g, '');
-    const updated = [];
+    const idSet = new Set(expense_ids.map(String));
+    const allExpenses = await db.getExpenses({});
+    const matched = allExpenses.filter(e =>
+      idSet.has(String(e.id)) ||
+      (e.zoho_journal_id && idSet.has(String(e.zoho_journal_id))) ||
+      (e.invoice_number && idSet.has(String(e.invoice_number)))
+    );
 
-    for (const id of expense_ids) {
-      const exp = await db.getExpenseById(id);
-      if (exp) {
-        const empCode = (exp.employee_code || exp.employee_name || 'EMP').replace(/[^a-zA-Z0-9]/g, '').toUpperCase().slice(0, 6) || 'EMP';
-        const voucherDateClean = (exp.expense_date || exportDateStr).replace(/-/g, '');
-        const projTag = exp.project_name ? exp.project_name.replace(/[^a-zA-Z0-9]/g, '').toUpperCase().slice(0, 5) : '';
-        const distinctReportId = report_id || (projTag ? `REP-${empCode}-${voucherDateClean}-${projTag}` : `REP-${empCode}-${voucherDateClean}`);
-        exp.is_exported = true;
-        exp.exported_at = now;
-        exp.added_to_report = true;
-        if (!exp.added_to_report_at) exp.added_to_report_at = now;
-        exp.report_id = distinctReportId;
-        const saved = await db.saveExpense(exp);
-        updated.push(saved);
-      }
+    const updated = [];
+    for (const exp of matched) {
+      const empCode = (exp.employee_code || exp.employee_name || 'EMP').replace(/[^a-zA-Z0-9]/g, '').toUpperCase().slice(0, 6) || 'EMP';
+      const voucherDateClean = (exp.expense_date || exportDateStr).replace(/-/g, '');
+      const projTag = exp.project_name ? exp.project_name.replace(/[^a-zA-Z0-9]/g, '').toUpperCase().slice(0, 5) : '';
+      const distinctReportId = report_id || (projTag ? `REP-${empCode}-${voucherDateClean}-${projTag}` : `REP-${empCode}-${voucherDateClean}`);
+      exp.is_exported = true;
+      exp.exported_at = now;
+      exp.added_to_report = true;
+      if (!exp.added_to_report_at) exp.added_to_report_at = now;
+      exp.report_id = distinctReportId;
+      const saved = await db.saveExpense(exp);
+      updated.push(saved);
     }
 
     res.json({

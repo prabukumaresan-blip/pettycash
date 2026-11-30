@@ -273,6 +273,32 @@ export const api = {
         }
       });
       localStorage.setItem('exported_expense_ids', JSON.stringify(Array.from(current)));
+
+      // Synchronously mark all matching items across all cached_expenses stores
+      try {
+        const keys = Object.keys(localStorage).filter(k => k.startsWith('cached_expenses'));
+        keys.forEach(k => {
+          const list = JSON.parse(localStorage.getItem(k) || '[]');
+          if (Array.isArray(list) && list.length > 0) {
+            let changed = false;
+            const updated = list.map(e => {
+              if (current.has(String(e.id)) || (e.zoho_journal_id && current.has(String(e.zoho_journal_id)))) {
+                changed = true;
+                return {
+                  ...e,
+                  is_exported: true,
+                  added_to_report: true,
+                  exported_at: e.exported_at || new Date().toISOString()
+                };
+              }
+              return e;
+            });
+            if (changed) {
+              localStorage.setItem(k, JSON.stringify(updated));
+            }
+          }
+        });
+      } catch {}
     } catch {}
   },
 

@@ -700,7 +700,7 @@ export default function App() {
         });
       } catch { }
 
-      const res = await api.markExpensesAsExported(expenseIds, reportId);
+      const res = await api.markExpensesAsExported(Array.from(allExportedIdentifiers), reportId);
       if (res && res.success) {
         showToast(`Successfully locked ${expenseIds.length} expense log(s) as exported.`);
       }

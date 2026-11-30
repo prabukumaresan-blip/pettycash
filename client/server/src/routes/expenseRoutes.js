@@ -69,6 +69,11 @@ let isZohoSyncing = false;
 
 // GET all expenses with optional filters
 router.get('/', async (req, res) => {
+  res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate, max-age=0');
+  res.setHeader('Pragma', 'no-cache');
+  res.setHeader('Expires', '0');
+  res.setHeader('Surrogate-Control', 'no-store');
+
   try {
     let effectiveEmployeeId = req.query.employee_id;
     if (req.user && req.user.role === 'employee') {

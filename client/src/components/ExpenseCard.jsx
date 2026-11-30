@@ -13,6 +13,7 @@ import {
   ExternalLink
 } from 'lucide-react';
 import { formatOMR } from '../utils/currency';
+import { api } from '../utils/api';
 
 export default function ExpenseCard({
   expense,
@@ -31,7 +32,14 @@ export default function ExpenseCard({
   const isSynced = expense.sync_status === 'synced';
   const isFailed = expense.sync_status === 'failed';
   const isPending = expense.sync_status === 'pending';
-  const isExported = Boolean(expense.is_exported);
+  const isExpDirect = Boolean(expense.is_exported);
+  const isExpInStorage = Boolean(
+    api.getExportedIds && (
+      (expense.id && api.getExportedIds().has(String(expense.id))) ||
+      (expense.zoho_journal_id && api.getExportedIds().has(String(expense.zoho_journal_id)))
+    )
+  );
+  const isExported = isExpDirect || isExpInStorage;
   const isAdmin = currentUser?.role === 'admin';
   const hasReceipt = Boolean(expense.receipt_url || expense.receipt_file_name);
 

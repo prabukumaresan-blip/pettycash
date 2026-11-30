@@ -85,13 +85,25 @@ export default function DashboardView({
   const currentBal = parseFloat(activeAccountOwner?.current_balance || 0);
   const settlement = getSettlementStatus(currentBal, activeAccountOwner?.name || 'Petty Cash');
 
-  const notExportedExpenses = employeeExpenses.filter((e) => !e.is_exported);
+  const exportedIdSet = useMemo(() => {
+    return api.getExportedIds ? api.getExportedIds() : new Set();
+  }, [expenses]);
+
+  const isItemExported = useCallback((e) => {
+    if (!e) return false;
+    if (e.is_exported) return true;
+    if (e.id && exportedIdSet.has(String(e.id))) return true;
+    if (e.zoho_journal_id && exportedIdSet.has(String(e.zoho_journal_id))) return true;
+    return false;
+  }, [exportedIdSet]);
+
+  const notExportedExpenses = employeeExpenses.filter((e) => !isItemExported(e));
   const notExportedAmount = notExportedExpenses.reduce((sum, e) => sum + parseFloat(e.amount || 0), 0);
   const unmarkedExpenses = notExportedExpenses.filter((e) => !e.added_to_report);
   const unmarkedAmount = unmarkedExpenses.reduce((sum, e) => sum + parseFloat(e.amount || 0), 0);
   const markedExpenses = notExportedExpenses.filter((e) => e.added_to_report);
   const markedAmount = markedExpenses.reduce((sum, e) => sum + parseFloat(e.amount || 0), 0);
-  const exportedExpenses = employeeExpenses.filter((e) => e.is_exported);
+  const exportedExpenses = employeeExpenses.filter((e) => isItemExported(e));
   const exportedAmount = exportedExpenses.reduce((sum, e) => sum + parseFloat(e.amount || 0), 0);
   const syncedExpenses = notExportedExpenses.filter((e) => e.sync_status === 'synced');
   const pendingSyncExpenses = notExportedExpenses.filter((e) => e.sync_status === 'pending' || e.sync_status === 'failed');
@@ -100,7 +112,7 @@ export default function DashboardView({
   // Filter list: Never show exported expense logs in Petty Cash Transactions!
   const filteredList = employeeExpenses.filter((e) => {
     // Condition: Exclude exported expense logs from Petty Cash Transactions
-    if (e.is_exported) return false;
+    if (isItemExported(e)) return false;
 
     if (filterTab === 'marked' && !e.added_to_report) return false;
     if (filterTab === 'unmarked' && e.added_to_report) return false;
@@ -168,12 +180,20 @@ export default function DashboardView({
     if (selectedExpenseIds.size === 0) return;
     setIsUpdatingReport(true);
     try {
+      const targetExpenses = employeeExpenses.filter(e => selectedExpenseIds.has(e.id));
+      const allIds = targetExpenses.flatMap(e => [e.id, e.zoho_journal_id].filter(Boolean));
+      if (allIds.length === 0) return;
+
+      if (api.addExportedIds) {
+        api.addExportedIds(allIds);
+      }
+      setSelectedExpenseIds(new Set());
+
       const cleanCode = (activeAccountOwner?.employee_code || activeAccountOwner?.name || 'EMP').replace(/[^a-zA-Z0-9]/g, '').toUpperCase().slice(0, 6) || 'EMP';
       const batchReportId = `REP-${cleanCode}-${new Date().toISOString().replace(/[-:T]/g, '').slice(2, 12)}`;
       if (onMarkSelectedExported) {
-        await onMarkSelectedExported(Array.from(selectedExpenseIds), batchReportId);
+        await onMarkSelectedExported(allIds, batchReportId);
       }
-      setSelectedExpenseIds(new Set());
     } finally {
       setIsUpdatingReport(false);
     }
@@ -201,8 +221,20 @@ export default function DashboardView({
       if (format === 'pdf') setIsExportingPdf(true);
       else setIsExportingCsv(true);
 
+      const targetExpenses = employeeExpenses.filter(e => selectedExpenseIds.has(e.id));
+      const targetIds = targetExpenses.map(e => e.id);
+      const allIds = targetExpenses.flatMap(e => [e.id, e.zoho_journal_id].filter(Boolean));
+
+      // 1. Immediately stamp exported status locally to guarantee zero latency and eliminate race conditions
+      if (api.addExportedIds && allIds.length > 0) {
+        api.addExportedIds(allIds);
+      }
+      setSelectedExpenseIds(new Set());
+
+      // 2. Prepare export filters
       const filters = {
-        mark_exported: 'true'
+        mark_exported: 'true',
+        expense_ids: targetIds.join(',')
       };
       if (selectedEmployeeFilter) {
         filters.employee_id = selectedEmployeeFilter;
@@ -210,27 +242,17 @@ export default function DashboardView({
         filters.employee_id = currentEmployee.id;
       }
 
-      const targetExpenses = employeeExpenses.filter(e => selectedExpenseIds.has(e.id));
-      const targetIds = targetExpenses.map(e => e.id);
-      const allIds = targetExpenses.flatMap(e => [e.id, e.zoho_journal_id].filter(Boolean));
-      filters.expense_ids = targetIds.join(',');
+      // 3. Mark selected as exported in parent state & server
+      if (onMarkSelectedExported && allIds.length > 0) {
+        await onMarkSelectedExported(allIds);
+      }
 
+      // 4. Download file
       if (format === 'pdf') {
         await api.downloadPdfReport(filters, targetExpenses);
       } else {
         await api.downloadCsvReport(filters, targetExpenses);
       }
-
-      if (api.addExportedIds && allIds.length > 0) {
-        api.addExportedIds(allIds);
-      }
-
-      if (onMarkSelectedExported && allIds.length > 0) {
-        await onMarkSelectedExported(allIds);
-      }
-
-      setSelectedExpenseIds(new Set());
-      if (onRefreshData) onRefreshData();
     } catch (err) {
       console.error('Failed to export transactions:', err);
       alert('Failed to export: ' + err.message);
@@ -243,7 +265,18 @@ export default function DashboardView({
   const handlePrintSingleExpense = async (exp) => {
     try {
       setIsExportingPdf(true);
-      const isExp = Boolean(exp.is_exported);
+      const isExp = isItemExported(exp);
+      const allIds = [exp.id, exp.zoho_journal_id].filter(Boolean);
+
+      if (!isExp) {
+        if (api.addExportedIds && allIds.length > 0) {
+          api.addExportedIds(allIds);
+        }
+        if (onMarkSelectedExported && allIds.length > 0) {
+          await onMarkSelectedExported(allIds);
+        }
+      }
+
       const filters = {
         employee_id: exp.employee_id,
         expense_ids: exp.id,
@@ -940,7 +973,7 @@ export default function DashboardView({
 
                       {/* Status: Exported / Marked for Export / Not Exported (Display Only - selection done via checkboxes) */}
                       <td className="py-3 px-3 text-center whitespace-nowrap">
-                        {exp.is_exported ? (
+                        {isItemExported(exp) ? (
                           <span
                             className="inline-flex items-center space-x-1.5 px-2.5 py-1 rounded-full text-[11px] font-semibold bg-emerald-50 text-emerald-800 border border-emerald-200 shadow-2xs"
                             title="Exported in official statement"
@@ -970,7 +1003,7 @@ export default function DashboardView({
                       {/* Row Actions */}
                       <td className="py-3 px-3 text-right whitespace-nowrap">
                         <div className="flex items-center justify-end space-x-1">
-                          {onEditExpense && (
+                          {onEditExpense && !isItemExported(exp) && (
                             <button
                               onClick={() => onEditExpense(exp)}
                               className="p-1 rounded text-slate-400 hover:text-slate-700 hover:bg-slate-100 transition cursor-pointer"
@@ -980,7 +1013,7 @@ export default function DashboardView({
                             </button>
                           )}
                           {onDeleteExpense && (
-                            exp.is_exported ? (
+                            isItemExported(exp) ? (
                               <span
                                 className="p-1 text-slate-300 cursor-not-allowed inline-flex items-center"
                                 title="Exported: Locked in official report. Can only be deleted directly in Zoho Books."
