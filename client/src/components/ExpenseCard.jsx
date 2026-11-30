@@ -29,22 +29,22 @@ export default function ExpenseCard({
   onViewReceipt,
   currentUser
 }) {
-  const isSynced = expense.sync_status === 'synced';
-  const isFailed = expense.sync_status === 'failed';
-  const isPending = expense.sync_status === 'pending';
-  const isExpDirect = Boolean(expense.is_exported);
+  const isSynced = expense?.sync_status === 'synced';
+  const isFailed = expense?.sync_status === 'failed';
+  const isPending = expense?.sync_status === 'pending';
+  const isExpDirect = Boolean(expense?.is_exported);
   const isExpInStorage = Boolean(
-    api.getExportedIds && (
+    api.getExportedIds && expense && (
       (expense.id && api.getExportedIds().has(String(expense.id))) ||
       (expense.zoho_journal_id && api.getExportedIds().has(String(expense.zoho_journal_id)))
     )
   );
   const isExported = isExpDirect || isExpInStorage;
   const isAdmin = currentUser?.role === 'admin';
-  const hasReceipt = Boolean(expense.receipt_url || expense.receipt_file_name);
+  const hasReceipt = Boolean(expense?.receipt_url || expense?.receipt_file_name);
 
-  const receiptUrl = expense.receipt_url || (expense.receipt_file_name ? `/uploads/${expense.receipt_file_name}` : null);
-  const receiptName = expense.receipt_file_name || 'Receipt Document';
+  const receiptUrl = expense?.receipt_url || (expense?.receipt_file_name ? `/uploads/${expense.receipt_file_name}` : null);
+  const receiptName = expense?.receipt_file_name || 'Receipt Document';
 
   return (
     <div
