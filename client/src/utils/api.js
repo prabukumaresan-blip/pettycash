@@ -260,11 +260,18 @@ export const api = {
     }
   },
 
-  addExportedIds(ids = []) {
-    if (typeof window === 'undefined' || !ids || ids.length === 0) return;
+  addExportedIds(items = []) {
+    if (typeof window === 'undefined' || !items || items.length === 0) return;
     try {
       const current = this.getExportedIds();
-      ids.forEach(id => current.add(String(id)));
+      items.forEach(item => {
+        if (typeof item === 'object' && item !== null) {
+          if (item.id) current.add(String(item.id));
+          if (item.zoho_journal_id) current.add(String(item.zoho_journal_id));
+        } else if (item) {
+          current.add(String(item));
+        }
+      });
       localStorage.setItem('exported_expense_ids', JSON.stringify(Array.from(current)));
     } catch {}
   },
@@ -305,23 +312,52 @@ export const api = {
         try {
           const deletedSet = this.getDeletedIds();
           const exportedSet = this.getExportedIds();
+          const cached = JSON.parse(localStorage.getItem(cacheKey) || '[]');
+          const cachedMap = new Map();
+          cached.forEach(c => {
+            if (c.id) cachedMap.set(String(c.id), c);
+            if (c.zoho_journal_id) cachedMap.set(String(c.zoho_journal_id), c);
+          });
+
           data.expenses = data.expenses
             .filter(
               (e) => !deletedSet.has(String(e.id)) && (!e.zoho_journal_id || !deletedSet.has(String(e.zoho_journal_id)))
             )
             .map((e) => {
-              if (exportedSet.has(String(e.id)) || (e.zoho_journal_id && exportedSet.has(String(e.zoho_journal_id)))) {
+              const c = cachedMap.get(String(e.id)) || (e.zoho_journal_id ? cachedMap.get(String(e.zoho_journal_id)) : null);
+              const isExported = Boolean(e.is_exported) ||
+                exportedSet.has(String(e.id)) ||
+                (e.zoho_journal_id && exportedSet.has(String(e.zoho_journal_id))) ||
+                Boolean(c?.is_exported);
+
+              if (isExported) {
+                if (e.id) exportedSet.add(String(e.id));
+                if (e.zoho_journal_id) exportedSet.add(String(e.zoho_journal_id));
                 return {
                   ...e,
                   is_exported: true,
-                  exported_at: e.exported_at || new Date().toISOString(),
-                  added_to_report: true
+                  exported_at: e.exported_at || c?.exported_at || new Date().toISOString(),
+                  added_to_report: true,
+                  added_to_report_at: e.added_to_report_at || c?.added_to_report_at || new Date().toISOString(),
+                  report_id: e.report_id || c?.report_id || null
+                };
+              }
+
+              const isAdded = Boolean(e.added_to_report) || Boolean(c?.added_to_report);
+              if (isAdded) {
+                return {
+                  ...e,
+                  added_to_report: true,
+                  added_to_report_at: e.added_to_report_at || c?.added_to_report_at || new Date().toISOString()
                 };
               }
               return e;
             });
 
-          const cached = JSON.parse(localStorage.getItem(cacheKey) || '[]');
+          try {
+            localStorage.setItem('exported_expense_ids', JSON.stringify(Array.from(exportedSet)));
+          } catch {}
+
           const serverIds = new Set(data.expenses.map((e) => e.id));
           const serverZohoIds = new Set(
             data.expenses.filter((e) => e.zoho_journal_id).map((e) => String(e.zoho_journal_id))

@@ -424,12 +424,14 @@ export default function ReportsView({
       if (!isExp) {
         const targetReps = selectedReportIds.size > 0 ? selectedReports : reports;
         for (const rep of targetReps) {
-          const ids = rep.expenses.map(e => e.id).filter(id => exportedIds.includes(id));
-          if (ids.length > 0) {
+          const matchedExpenses = rep.expenses.filter(e => exportedIds.includes(e.id));
+          const allIds = matchedExpenses.flatMap(e => [e.id, e.zoho_journal_id].filter(Boolean));
+          if (allIds.length > 0) {
+            if (api.addExportedIds) {
+              api.addExportedIds(allIds);
+            }
             if (onMarkSelectedExported) {
-              await onMarkSelectedExported(ids, rep.reportNumber);
-            } else if (api.addExportedIds) {
-              api.addExportedIds(ids);
+              await onMarkSelectedExported(allIds, rep.reportNumber);
             }
           }
         }
@@ -494,12 +496,14 @@ export default function ReportsView({
       if (!isExp) {
         const targetReps = selectedReportIds.size > 0 ? selectedReports : reports;
         for (const rep of targetReps) {
-          const ids = rep.expenses.map(e => e.id).filter(id => exportedIds.includes(id));
-          if (ids.length > 0) {
+          const matchedExpenses = rep.expenses.filter(e => exportedIds.includes(e.id));
+          const allIds = matchedExpenses.flatMap(e => [e.id, e.zoho_journal_id].filter(Boolean));
+          if (allIds.length > 0) {
+            if (api.addExportedIds) {
+              api.addExportedIds(allIds);
+            }
             if (onMarkSelectedExported) {
-              await onMarkSelectedExported(ids, rep.reportNumber);
-            } else if (api.addExportedIds) {
-              api.addExportedIds(ids);
+              await onMarkSelectedExported(allIds, rep.reportNumber);
             }
           }
         }
@@ -540,11 +544,12 @@ export default function ReportsView({
       await api.downloadPdfReport(filters, report.expenses);
 
       if (!isExp) {
-        const ids = report.expenses.map((e) => e.id);
-        if (onMarkSelectedExported && ids.length > 0) {
-          await onMarkSelectedExported(ids, report.reportNumber);
-        } else if (api.addExportedIds && ids.length > 0) {
-          api.addExportedIds(ids);
+        const allIds = report.expenses.flatMap((e) => [e.id, e.zoho_journal_id].filter(Boolean));
+        if (api.addExportedIds && allIds.length > 0) {
+          api.addExportedIds(allIds);
+        }
+        if (onMarkSelectedExported && allIds.length > 0) {
+          await onMarkSelectedExported(allIds, report.reportNumber);
         }
       }
 
@@ -580,11 +585,12 @@ export default function ReportsView({
       await api.downloadCsvReport(filters, report.expenses);
 
       if (!isExp) {
-        const ids = report.expenses.map((e) => e.id);
-        if (onMarkSelectedExported && ids.length > 0) {
-          await onMarkSelectedExported(ids, report.reportNumber);
-        } else if (api.addExportedIds && ids.length > 0) {
-          api.addExportedIds(ids);
+        const allIds = report.expenses.flatMap((e) => [e.id, e.zoho_journal_id].filter(Boolean));
+        if (api.addExportedIds && allIds.length > 0) {
+          api.addExportedIds(allIds);
+        }
+        if (onMarkSelectedExported && allIds.length > 0) {
+          await onMarkSelectedExported(allIds, report.reportNumber);
         }
       }
 

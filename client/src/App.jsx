@@ -184,24 +184,42 @@ export default function App() {
               (e) => !deletedSet.has(String(e.id)) && (!e.zoho_journal_id || !deletedSet.has(String(e.zoho_journal_id)))
             )
             .map((e) => {
-              if (exportedSet.has(String(e.id)) || (e.zoho_journal_id && exportedSet.has(String(e.zoho_journal_id)))) {
+              const prev = prevMap.get(String(e.id)) || (e.zoho_journal_id ? prevMap.get(String(e.zoho_journal_id)) : null);
+              const isExported = Boolean(e.is_exported) ||
+                exportedSet.has(String(e.id)) ||
+                (e.zoho_journal_id && exportedSet.has(String(e.zoho_journal_id))) ||
+                Boolean(prev?.is_exported);
+
+              if (isExported) {
+                if (e.id) exportedSet.add(String(e.id));
+                if (e.zoho_journal_id) exportedSet.add(String(e.zoho_journal_id));
                 return {
                   ...e,
                   is_exported: true,
-                  exported_at: e.exported_at || new Date().toISOString(),
-                  added_to_report: true
+                  exported_at: e.exported_at || prev?.exported_at || new Date().toISOString(),
+                  added_to_report: true,
+                  added_to_report_at: e.added_to_report_at || prev?.added_to_report_at || new Date().toISOString(),
+                  report_id: e.report_id || prev?.report_id || null
                 };
               }
-              const prev = prevMap.get(String(e.id)) || (e.zoho_journal_id ? prevMap.get(String(e.zoho_journal_id)) : null);
-              if (prev && prev.added_to_report !== undefined && e.added_to_report === undefined) {
+
+              const isAddedToReport = Boolean(e.added_to_report) || Boolean(prev?.added_to_report);
+              if (isAddedToReport) {
                 return {
                   ...e,
-                  added_to_report: prev.added_to_report,
-                  added_to_report_at: prev.added_to_report_at
+                  added_to_report: true,
+                  added_to_report_at: e.added_to_report_at || prev?.added_to_report_at || new Date().toISOString()
                 };
               }
               return e;
             });
+
+          try {
+            if (api.addExportedIds && exportedSet.size > 0) {
+              api.addExportedIds(Array.from(exportedSet));
+            }
+          } catch {}
+
           const serverIds = new Set(serverExpenses.map((e) => e.id));
           const serverZohoIds = new Set(
             serverExpenses.filter((e) => e.zoho_journal_id).map((e) => String(e.zoho_journal_id))
@@ -624,8 +642,16 @@ export default function App() {
       const exportDateStr = now.substring(0, 10).replace(/-/g, '');
       const exportTimeStr = now.substring(11, 16).replace(':', '');
 
+      const allExportedIdentifiers = new Set(expenseIds.map(String));
+      (expenses || []).forEach(e => {
+        if (idSet.has(String(e.id)) || (e.zoho_journal_id && idSet.has(String(e.zoho_journal_id)))) {
+          if (e.id) allExportedIdentifiers.add(String(e.id));
+          if (e.zoho_journal_id) allExportedIdentifiers.add(String(e.zoho_journal_id));
+        }
+      });
+
       if (api.addExportedIds) {
-        api.addExportedIds(expenseIds);
+        api.addExportedIds(Array.from(allExportedIdentifiers));
       }
 
       setExpenses((prev) =>

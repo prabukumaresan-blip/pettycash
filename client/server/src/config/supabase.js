@@ -1252,6 +1252,9 @@ const db = {
         expense.is_exported = existing.is_exported;
         expense.exported_at = existing.exported_at;
       }
+      if (!expense.report_id && existing.report_id) {
+        expense.report_id = existing.report_id;
+      }
       if (expense.recall_status === undefined && existing.recall_status !== undefined) {
         expense.recall_status = existing.recall_status;
         expense.recall_reason = existing.recall_reason;
@@ -1311,7 +1314,7 @@ const db = {
         'invoice_number', 'receipt_url', 'receipt_file_name',
         'zoho_journal_id', 'zoho_journal_number', 'sync_status',
         'sync_error', 'last_synced_at', 'created_by', 'added_to_report',
-        'added_to_report_at', 'is_exported', 'exported_at', 'recall_status',
+        'added_to_report_at', 'is_exported', 'exported_at', 'report_id', 'recall_status',
         'recall_reason', 'recall_requested_at', 'recall_requested_by',
         'recall_reviewed_by', 'recall_reviewed_at'
       ];
@@ -1412,6 +1415,7 @@ const db = {
         expense.added_to_report_at = existing.added_to_report ? (existing.added_to_report_at || expense.added_to_report_at || null) : null;
         expense.is_exported = existing.is_exported !== undefined ? existing.is_exported : (expense.is_exported || false);
         expense.exported_at = existing.is_exported ? (existing.exported_at || expense.exported_at || null) : null;
+        expense.report_id = existing.report_id || expense.report_id || null;
         expense.recall_status = existing.recall_status !== undefined ? existing.recall_status : (expense.recall_status || null);
         expense.recall_reason = existing.recall_reason !== undefined ? existing.recall_reason : (expense.recall_reason || null);
         expense.recall_requested_at = existing.recall_requested_at !== undefined ? existing.recall_requested_at : (expense.recall_requested_at || null);
@@ -1431,6 +1435,7 @@ const db = {
           added_to_report_at: expense.added_to_report_at,
           is_exported: expense.is_exported,
           exported_at: expense.exported_at,
+          report_id: expense.report_id,
           recall_status: expense.recall_status,
           updated_at: new Date().toISOString()
         });
@@ -1495,7 +1500,7 @@ const db = {
         'invoice_number', 'receipt_url', 'receipt_file_name',
         'zoho_journal_id', 'zoho_journal_number', 'sync_status',
         'sync_error', 'last_synced_at', 'created_by', 'added_to_report',
-        'added_to_report_at', 'is_exported', 'exported_at', 'recall_status',
+        'added_to_report_at', 'is_exported', 'exported_at', 'report_id', 'recall_status',
         'recall_reason', 'recall_requested_at', 'recall_requested_by',
         'recall_reviewed_by', 'recall_reviewed_at'
       ];

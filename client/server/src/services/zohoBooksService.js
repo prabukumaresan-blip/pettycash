@@ -765,6 +765,7 @@ class ZohoBooksService {
               added_to_report_at: existingExp?.added_to_report ? existingExp.added_to_report_at : null,
               is_exported: existingExp?.is_exported !== undefined ? existingExp.is_exported : false,
               exported_at: existingExp?.exported_at || null,
+              report_id: existingExp?.report_id || null,
               recall_status: existingExp?.recall_status || null,
               created_by: emp.name
             });

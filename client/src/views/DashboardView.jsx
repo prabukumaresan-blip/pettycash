@@ -212,6 +212,7 @@ export default function DashboardView({
 
       const targetExpenses = employeeExpenses.filter(e => selectedExpenseIds.has(e.id));
       const targetIds = targetExpenses.map(e => e.id);
+      const allIds = targetExpenses.flatMap(e => [e.id, e.zoho_journal_id].filter(Boolean));
       filters.expense_ids = targetIds.join(',');
 
       if (format === 'pdf') {
@@ -220,10 +221,12 @@ export default function DashboardView({
         await api.downloadCsvReport(filters, targetExpenses);
       }
 
-      if (onMarkSelectedExported && targetIds.length > 0) {
-        await onMarkSelectedExported(targetIds);
-      } else if (api.addExportedIds && targetIds.length > 0) {
-        api.addExportedIds(targetIds);
+      if (api.addExportedIds && allIds.length > 0) {
+        api.addExportedIds(allIds);
+      }
+
+      if (onMarkSelectedExported && allIds.length > 0) {
+        await onMarkSelectedExported(allIds);
       }
 
       setSelectedExpenseIds(new Set());
@@ -935,9 +938,17 @@ export default function DashboardView({
                         )}
                       </td>
 
-                      {/* Status: Marked for Export / Not Exported (Display Only - selection done via checkboxes) */}
+                      {/* Status: Exported / Marked for Export / Not Exported (Display Only - selection done via checkboxes) */}
                       <td className="py-3 px-3 text-center whitespace-nowrap">
-                        {exp.added_to_report ? (
+                        {exp.is_exported ? (
+                          <span
+                            className="inline-flex items-center space-x-1.5 px-2.5 py-1 rounded-full text-[11px] font-semibold bg-emerald-50 text-emerald-800 border border-emerald-200 shadow-2xs"
+                            title="Exported in official statement"
+                          >
+                            <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                            <span>Exported</span>
+                          </span>
+                        ) : exp.added_to_report ? (
                           <span
                             className="inline-flex items-center space-x-1.5 px-2.5 py-1 rounded-full text-[11px] font-semibold bg-blue-50 text-blue-800 border border-blue-200 shadow-2xs"
                             title="Marked for Export"
