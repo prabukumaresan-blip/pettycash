@@ -121,6 +121,9 @@ router.post('/upload-receipt', upload.single('receipt'), async (req, res) => {
   }
 });
 
+const DEFAULT_EXPENSE_CATEGORY_ID = '3095712000000000460';
+const DEFAULT_EXPENSE_CATEGORY_NAME = 'Other Expenses';
+
 // POST Create new expense as LOCAL DRAFT ONLY.
 // Export-Gated Sync Rule: NEVER pushes to Zoho Books on creation. Syncs ONLY at export time!
 router.post('/', upload.single('receipt'), async (req, res) => {
@@ -173,8 +176,8 @@ router.post('/', upload.single('receipt'), async (req, res) => {
       employee_name: employee.name,
       expense_date,
       amount: parsedAmount,
-      category_id: category_id || '3095712000000000460',
-      category_name: category_name || 'Other Expenses',
+      category_id: DEFAULT_EXPENSE_CATEGORY_ID,
+      category_name: DEFAULT_EXPENSE_CATEGORY_NAME,
       paid_through_account_id: employee.petty_cash_account_id || null,
       paid_through_account_name: employee.petty_cash_account_name || `Petty Cash - ${employee.name}`,
       description: description.trim(),
@@ -238,8 +241,9 @@ router.put('/:id', upload.single('receipt'), async (req, res) => {
     }
 
     const updates = { ...existing };
+    // Expense Account (category_id / category_name) is intentionally excluded so it cannot be changed
     const editableFields = [
-      'expense_date', 'category_id', 'category_name', 'description',
+      'expense_date', 'description',
       'project_id', 'project_name', 'customer_id', 'customer_name',
       'invoice_number', 'cost_center', 'receipt_url', 'receipt_file_name'
     ];
@@ -248,6 +252,8 @@ router.put('/:id', upload.single('receipt'), async (req, res) => {
         updates[field] = req.body[field] === '' ? null : req.body[field];
       }
     });
+    updates.category_id = existing.category_id || DEFAULT_EXPENSE_CATEGORY_ID;
+    updates.category_name = existing.category_name || DEFAULT_EXPENSE_CATEGORY_NAME;
 
     // Guarantee project_id, project_name, customer_id, and customer_name stay consistent
     if (req.body.project_id !== undefined) {
