@@ -6,16 +6,13 @@ A mobile-first, enterprise-grade Petty Cash Management Web Application built wit
 
 ## 🌟 Key Highlights & Features
 
-- **Tightly Integrated with Zoho Books (No Zoho Expense required):**
-  - **OAuth 2.0 Flow**: Token refresh handling, multiple Data Centers (US, IN, EU, AU, JP, CA).
-  - **Chart of Accounts Sync**: Maps Zoho expense accounts (e.g. Travel, Refreshments, Supplies) and employee cash accounts.
-  - **Projects & Cost Tracking**: Fetches active Zoho Projects and Customers/Vendors for precise job costing.
-  - **Bi-directional Journal Sync**: Logging an expense posts balanced journal entries in Zoho Books:
-    - **Debit**: Relevant expense account (with Project ID & Customer ID attached).
-    - **Credit**: Dedicated Employee Petty Cash Account.
-  - **Reversals**: Editing or deleting an expense automatically updates or reverses the journal entry in Zoho Books.
-  - **Background Sync**: Automated `node-cron` background sync runs every 15 minutes to push pending or failed submissions.
-  - **Sandbox / Simulation Mode**: Built-in toggle to test the full app offline or without live credentials.
+- **Export-Gated Zoho Books Synchronization (Zero Sync Conflicts):**
+  - **Local-First Drafts**: Logging, editing, staging, and deleting unexported expenses stays 100% local in the app database — **never** pushed to Zoho Books prematurely.
+  - **Single Atomic Export & Sync Gate (`POST /api/reports/export-and-sync`)**: Expenses are synced to Zoho Books **strictly at the time of export** (PDF / CSV / Archive).
+  - **Idempotency & Duplicate Prevention**: Already-synced records are never duplicated; recalled & edited items cleanly update Zoho via `PUT`; failed items stay as editable drafts with exact Zoho error diagnostics and one-click retry.
+  - **Read-Only Reference Sync**: OAuth 2.0 token auto-refresh, Chart of Accounts, Projects, Contacts, and Live Zoho Closing Balances refresh on demand without ever touching local drafts.
+  - **Transparent Balance Model**: Clearly displays **Zoho Ledger Balance**, **Local Unsynced Drafts**, and **Available Balance** (`Zoho Balance − Local Unsynced Drafts`) so balances never double-deduct or jump.
+  - **Sandbox / Simulation Mode**: Built-in full-fidelity sandbox mode to test logging, export-syncing, and PDF/CSV statements without live Zoho Books credentials.
 
 - **Mobile-First & Touch-Optimized Design:**
   - Designed for iOS Safari, Android Chrome, tablets, and desktops.

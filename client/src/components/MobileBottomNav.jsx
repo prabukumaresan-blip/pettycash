@@ -1,7 +1,7 @@
 import React from 'react';
 import {
   Wallet,
-  FileSpreadsheet,
+  UploadCloud,
   Plus,
   Users,
   Settings,
@@ -21,7 +21,6 @@ export default function MobileBottomNav({
     return (
       <div className="md:hidden fixed bottom-0 left-0 right-0 z-40 bg-white border-t border-slate-200 safe-bottom shadow-md">
         <div className="grid grid-cols-4 h-14 items-center px-2">
-          {/* Dashboard */}
           <button
             onClick={() => setActiveTab('dashboard')}
             className={`flex flex-col items-center justify-center py-1 transition ${
@@ -29,32 +28,29 @@ export default function MobileBottomNav({
             }`}
           >
             <Wallet className="w-5 h-5" />
-            <span className="text-[10px] mt-0.5">Ledger</span>
+            <span className="text-[10px] mt-0.5">Drafts</span>
           </button>
 
-          {/* Center Floating Plus Button */}
           <div className="flex items-center justify-center -mt-4">
             <button
-              onClick={onOpenLogModal}
+              onClick={() => onOpenLogModal()}
               aria-label="Log New Expense"
-              className="w-11 h-11 rounded-xl bg-slate-900 text-white flex items-center justify-center shadow-md hover:bg-slate-800 active:bg-slate-900 transition border border-slate-800"
+              className="w-11 h-11 rounded-xl bg-blue-600 text-white flex items-center justify-center shadow-md hover:bg-blue-700 transition border border-blue-500"
             >
               <Plus className="w-5 h-5 stroke-[2.5]" />
             </button>
           </div>
 
-          {/* Reports */}
           <button
             onClick={() => setActiveTab('reports')}
             className={`flex flex-col items-center justify-center py-1 transition ${
               activeTab === 'reports' ? 'text-slate-900 font-bold' : 'text-slate-400 hover:text-slate-700'
             }`}
           >
-            <FileSpreadsheet className="w-5 h-5" />
+            <UploadCloud className="w-5 h-5" />
             <span className="text-[10px] mt-0.5">Export</span>
           </button>
 
-          {/* Sign Out */}
           <button
             type="button"
             onClick={onLogout}
@@ -72,7 +68,6 @@ export default function MobileBottomNav({
   return (
     <div className="md:hidden fixed bottom-0 left-0 right-0 z-40 bg-white border-t border-slate-200 safe-bottom shadow-md">
       <div className="grid grid-cols-6 h-14 items-center px-1">
-        {/* Dashboard */}
         <button
           onClick={() => setActiveTab('dashboard')}
           className={`flex flex-col items-center justify-center py-1 transition ${
@@ -80,32 +75,29 @@ export default function MobileBottomNav({
           }`}
         >
           <Wallet className="w-4 h-4" />
-          <span className="text-[9px] mt-0.5">Ledger</span>
+          <span className="text-[9px] mt-0.5">Drafts</span>
         </button>
 
-        {/* Reports */}
         <button
           onClick={() => setActiveTab('reports')}
           className={`flex flex-col items-center justify-center py-1 transition ${
             activeTab === 'reports' ? 'text-slate-900 font-bold' : 'text-slate-400 hover:text-slate-700'
           }`}
         >
-          <FileSpreadsheet className="w-4 h-4" />
+          <UploadCloud className="w-4 h-4" />
           <span className="text-[9px] mt-0.5">Export</span>
         </button>
 
-        {/* Center Floating Plus Button */}
         <div className="flex items-center justify-center -mt-4">
           <button
-            onClick={onOpenLogModal}
+            onClick={() => onOpenLogModal()}
             aria-label="Log New Expense"
-            className="w-10 h-10 rounded-xl bg-slate-900 text-white flex items-center justify-center shadow-md hover:bg-slate-800 transition border border-slate-800"
+            className="w-10 h-10 rounded-xl bg-blue-600 text-white flex items-center justify-center shadow-md hover:bg-blue-700 transition border border-blue-500"
           >
             <Plus className="w-5 h-5 stroke-[2.5]" />
           </button>
         </div>
 
-        {/* Employees */}
         <button
           onClick={() => setActiveTab('employees')}
           className={`flex flex-col items-center justify-center py-1 transition ${
@@ -116,7 +108,6 @@ export default function MobileBottomNav({
           <span className="text-[9px] mt-0.5">Staff</span>
         </button>
 
-        {/* Settings */}
         <button
           onClick={() => setActiveTab('settings')}
           className={`flex flex-col items-center justify-center py-1 transition ${
@@ -127,7 +118,6 @@ export default function MobileBottomNav({
           <span className="text-[9px] mt-0.5">Zoho</span>
         </button>
 
-        {/* Logout */}
         <button
           type="button"
           onClick={onLogout}

@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import {
   X,
   Calendar,
@@ -8,8 +8,10 @@ import {
   FileText,
   AlertCircle,
   Hash,
-  Lock,
-  User
+  User,
+  Paperclip,
+  Camera,
+  CloudOff
 } from 'lucide-react';
 import { formatOMR } from '../utils/currency';
 import { api } from '../utils/api';
@@ -33,41 +35,38 @@ export default function LogExpenseModal({
   const [invoiceNumber, setInvoiceNumber] = useState('');
   const [description, setDescription] = useState('');
   const [projectId, setProjectId] = useState('');
+  const [categoryId, setCategoryId] = useState('');
+  const [receiptFile, setReceiptFile] = useState(null);
+  const [existingReceiptName, setExistingReceiptName] = useState('');
   const [zohoProjects, setZohoProjects] = useState(projects || []);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [errorMessage, setErrorMessage] = useState('');
+  const fileInputRef = useRef(null);
 
   const isAdmin = currentUser?.role === 'admin' || currentEmployee?.role === 'admin';
   const activeEmployee =
     employees.find((e) => e.id === selectedEmployeeId) || currentEmployee || currentUser;
 
-  // Fixed default category: Other Expenses (not editable)
   const defaultCategory =
-    categories.find(
-      (c) => c.account_name && c.account_name.toLowerCase().includes('other expense')
-    ) ||
+    categories.find((c) => c.account_name && c.account_name.toLowerCase().includes('other expense')) ||
     categories.find((c) => c.account_id === '3095712000000000460') ||
     categories[0] || {
       account_id: '3095712000000000460',
       account_name: 'Other Expenses'
     };
 
-  // Sync projects with Zoho Books
   useEffect(() => {
     if (projects && projects.length > 0) {
       setZohoProjects(projects);
     } else if (isOpen) {
       api.getZohoProjects()
         .then((res) => {
-          if (res.success && res.projects) {
-            setZohoProjects(res.projects);
-          }
+          if (res.success && res.projects) setZohoProjects(res.projects);
         })
-        .catch((err) => console.warn('Could not fetch Zoho projects:', err));
+        .catch(() => {});
     }
   }, [projects, isOpen]);
 
-  // Populate form on open
   useEffect(() => {
     if (!isOpen) return;
 
@@ -78,6 +77,9 @@ export default function LogExpenseModal({
       setInvoiceNumber(editExpense.invoice_number || '');
       setDescription(editExpense.description || '');
       setProjectId(editExpense.project_id || '');
+      setCategoryId(editExpense.category_id || defaultCategory.account_id);
+      setReceiptFile(null);
+      setExistingReceiptName(editExpense.receipt_file_name || '');
     } else {
       const defaultEmpId = currentEmployee?.id || currentUser?.id || (employees.length > 0 ? employees[0].id : '');
       setSelectedEmployeeId(defaultEmpId);
@@ -85,20 +87,15 @@ export default function LogExpenseModal({
       setExpenseDate(new Date().toISOString().split('T')[0]);
       setInvoiceNumber('');
       setDescription('');
-      const matchedEmp = employees.find(e => e.id === defaultEmpId) || currentEmployee;
-      const defaultProj = matchedEmp?.default_project_id || (zohoProjects.length > 0 ? zohoProjects[0].project_id : '');
-      setProjectId(defaultProj);
+      const matchedEmp = employees.find((e) => e.id === defaultEmpId) || currentEmployee;
+      setProjectId(matchedEmp?.default_project_id || '');
+      setCategoryId(defaultCategory.account_id);
+      setReceiptFile(null);
+      setExistingReceiptName('');
     }
     setErrorMessage('');
   }, [isOpen, editExpense?.id, currentEmployee?.id, currentUser?.id]);
 
-  useEffect(() => {
-    if (!projectId && zohoProjects.length > 0) {
-      setProjectId(activeEmployee?.default_project_id || zohoProjects[0].project_id);
-    }
-  }, [zohoProjects, activeEmployee, projectId]);
-
-  // Handle amount formatting (supports up to 3 decimals for OMR)
   const handleAmountChange = (e) => {
     const val = e.target.value;
     if (val === '' || /^\d*\.?\d{0,3}$/.test(val)) {
@@ -119,7 +116,7 @@ export default function LogExpenseModal({
     }
 
     if (!description.trim()) {
-      setErrorMessage('Please enter an expense description or purpose');
+      setErrorMessage('Please enter an expense description or business purpose');
       return;
     }
 
@@ -133,6 +130,7 @@ export default function LogExpenseModal({
 
     try {
       const selectedProj = zohoProjects.find((p) => String(p.project_id) === String(projectId));
+      const selectedCat = categories.find((c) => String(c.account_id) === String(categoryId)) || defaultCategory;
       const paidThroughAccId = activeEmployee?.petty_cash_account_id || '';
       const paidThroughAccName =
         activeEmployee?.petty_cash_account_name || `Petty Cash - ${activeEmployee?.name}`;
@@ -142,16 +140,13 @@ export default function LogExpenseModal({
       formData.append('employee_name', activeEmployee?.name || '');
       formData.append('expense_date', expenseDate);
       formData.append('amount', parsedAmount);
-      // Fixed non-editable category: Other Expenses
-      formData.append('category_id', defaultCategory.account_id);
-      formData.append('category_name', defaultCategory.account_name);
+      formData.append('category_id', selectedCat.account_id);
+      formData.append('category_name', selectedCat.account_name);
       formData.append('paid_through_account_id', paidThroughAccId);
       formData.append('paid_through_account_name', paidThroughAccName);
       formData.append('description', description.trim());
       formData.append('invoice_number', invoiceNumber.trim());
-      // When newly logged, it is recorded in Petty Cash Transactions (unmarked for export until user marks it)
-      const isMarked = editExpense ? String(Boolean(editExpense.added_to_report)) : 'false';
-      formData.append('added_to_report', isMarked);
+      formData.append('added_to_report', editExpense ? String(Boolean(editExpense.added_to_report)) : 'false');
 
       if (projectId) {
         formData.append('project_id', projectId);
@@ -162,25 +157,33 @@ export default function LogExpenseModal({
             formData.append('customer_name', selectedProj.customer_name || '');
           }
         }
+      } else {
+        formData.append('project_id', '');
+        formData.append('project_name', '');
+      }
+
+      if (receiptFile) {
+        formData.append('receipt', receiptFile);
       }
 
       await onExpenseSaved(formData, editExpense ? editExpense.id : null);
       onClose();
     } catch (err) {
-      setErrorMessage(err.message || 'Failed to record expense voucher');
+      setErrorMessage(err.message || 'Failed to save draft expense');
     } finally {
       setIsSubmitting(false);
     }
   };
 
-  const currentBal = parseFloat(activeEmployee?.current_balance || 0);
+  const currentBal = parseFloat(activeEmployee?.available_balance ?? activeEmployee?.current_balance ?? 0);
   const enteredAmt = parseFloat(amount || 0);
-  const remainingBal = currentBal - enteredAmt;
+  const delta = editExpense ? enteredAmt - parseFloat(editExpense.amount || 0) : enteredAmt;
+  const remainingBal = currentBal - delta;
 
   return (
     <div className="fixed inset-0 z-50 overflow-y-auto bg-slate-900/70 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4">
-      <div className="w-full max-w-xl bg-white rounded-xl shadow-2xl border border-slate-200 flex flex-col max-h-[92vh] overflow-hidden animate-slide-up">
-        {/* Corporate Modal Header */}
+      <div className="w-full max-w-xl bg-white rounded-2xl shadow-2xl border border-slate-200 flex flex-col max-h-[92vh] overflow-hidden animate-slide-up">
+        {/* Header */}
         <div className="flex items-center justify-between px-6 py-4 border-b border-slate-200 bg-slate-50">
           <div className="flex items-center space-x-3">
             <div className="w-8 h-8 rounded-lg bg-slate-900 text-white flex items-center justify-center font-bold">
@@ -188,26 +191,28 @@ export default function LogExpenseModal({
             </div>
             <div>
               <h2 className="text-sm font-bold text-slate-900 tracking-tight">
-                {editExpense ? 'Edit Petty Cash Transaction' : 'Record Petty Cash Expense'}
+                {editExpense ? 'Edit Local Draft Expense' : 'Log Petty Cash Expense'}
               </h2>
               <p className="text-xs text-slate-500 font-medium">
-                Petty Cash Account: {activeEmployee?.name || 'Staff'} {activeEmployee?.petty_cash_account_name ? `(${activeEmployee.petty_cash_account_name})` : ''}
+                Account: {activeEmployee?.name || 'Staff'}{' '}
+                {activeEmployee?.petty_cash_account_name ? `(${activeEmployee.petty_cash_account_name})` : ''}
               </p>
             </div>
           </div>
           <button
+            type="button"
             onClick={onClose}
-            className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-200/60 transition"
+            className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-200/60 transition cursor-pointer"
           >
             <X className="w-4 h-4" />
           </button>
         </div>
 
-        {/* Modal Form */}
+        {/* Form */}
         <form onSubmit={handleSubmit} className="p-6 overflow-y-auto space-y-4">
           {errorMessage && (
             <div className="p-3 rounded-lg bg-rose-50 border border-rose-200 text-rose-800 text-xs flex items-center space-x-2">
-              <AlertCircle className="w-4 h-4 flex-shrink-0 text-rose-600" />
+              <AlertCircle className="w-4 h-4 shrink-0 text-rose-600" />
               <span>{errorMessage}</span>
             </div>
           )}
@@ -217,7 +222,7 @@ export default function LogExpenseModal({
             <div>
               <label className="block text-xs font-semibold text-slate-700 mb-1 flex items-center space-x-1">
                 <User className="w-3.5 h-3.5 text-slate-400" />
-                <span>Employee Account *</span>
+                <span>Staff Account *</span>
               </label>
               <select
                 value={selectedEmployeeId || ''}
@@ -225,29 +230,27 @@ export default function LogExpenseModal({
                   const newId = e.target.value;
                   setSelectedEmployeeId(newId);
                   const emp = employees.find((x) => x.id === newId);
-                  if (emp?.default_project_id) {
-                    setProjectId(emp.default_project_id);
-                  }
+                  if (emp?.default_project_id) setProjectId(emp.default_project_id);
                 }}
                 disabled={Boolean(editExpense)}
-                className="w-full px-3 py-2 rounded-lg border border-slate-200 bg-white text-slate-900 text-xs font-medium focus:ring-1 focus:ring-slate-400 focus:border-slate-400"
+                className="w-full px-3 py-2 rounded-lg border border-slate-200 bg-white text-slate-900 text-xs font-medium focus:ring-1 focus:ring-blue-500 focus:border-blue-500 disabled:bg-slate-100"
               >
                 {employees.map((emp) => (
                   <option key={emp.id} value={emp.id}>
-                    {emp.name} ({emp.email}) • Current Balance: {formatOMR(emp.current_balance || 0)} OMR
+                    {emp.name} ({emp.employee_code}) • Available: {formatOMR(emp.available_balance ?? emp.current_balance ?? 0, true, true)}
                   </option>
                 ))}
               </select>
             </div>
           )}
 
-          {/* Amount Card (Corporate Financial Input) */}
+          {/* Amount Input Card */}
           <div className="bg-slate-50 p-4 rounded-xl border border-slate-200">
             <div className="flex items-center justify-between mb-1.5">
               <label className="text-[11px] font-bold uppercase tracking-wider text-slate-600">
                 Expense Amount (OMR) *
               </label>
-              <span className="text-[11px] text-slate-400 font-medium">3 decimal precision</span>
+              <span className="text-[11px] text-slate-400 font-medium">3-decimal Baisa precision</span>
             </div>
 
             <div className="flex items-baseline space-x-2">
@@ -266,33 +269,30 @@ export default function LogExpenseModal({
               />
             </div>
 
-            {/* Quick preset chips */}
-            <div className="flex items-center space-x-1.5 mt-3 pt-2.5 border-t border-slate-200/80">
-              <span className="text-[10px] font-semibold text-slate-400 uppercase tracking-wider mr-1">Presets:</span>
+            <div className="flex items-center space-x-1.5 mt-3 pt-2.5 border-t border-slate-200/80 flex-wrap gap-y-1">
+              <span className="text-[10px] font-semibold text-slate-400 uppercase tracking-wider mr-1">Quick:</span>
               {[5, 10, 20, 50].map((preset) => (
                 <button
                   key={preset}
                   type="button"
                   onClick={() => setAmount(preset.toFixed(3))}
-                  className="px-2.5 py-1 rounded-md bg-white hover:bg-slate-100 text-slate-700 text-xs font-semibold border border-slate-200 shadow-2xs transition"
+                  className="px-2.5 py-1 rounded-md bg-white hover:bg-slate-100 text-slate-700 text-xs font-semibold border border-slate-200 shadow-2xs transition cursor-pointer"
                 >
-                  +{preset} OMR
+                  {preset} OMR
                 </button>
               ))}
             </div>
 
-            {/* Remaining Balance Impact */}
             <div className="mt-2.5 pt-2 border-t border-slate-200/80 flex items-center justify-between text-xs text-slate-600">
-              <span>Account Balance Impact:</span>
+              <span>Available Balance Preview:</span>
               <span className="font-mono font-bold text-slate-900">
-                {formatOMR(currentBal)} → {formatOMR(remainingBal)}
+                {formatOMR(currentBal, true, true)} → {formatOMR(remainingBal, true, true)}
               </span>
             </div>
           </div>
 
-          {/* 2-Column Grid: Date & Invoice Number */}
+          {/* Date & Invoice Number */}
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            {/* Expense Date */}
             <div>
               <label className="block text-xs font-semibold text-slate-700 mb-1 flex items-center space-x-1">
                 <Calendar className="w-3.5 h-3.5 text-slate-400" />
@@ -303,11 +303,10 @@ export default function LogExpenseModal({
                 required
                 value={expenseDate}
                 onChange={(e) => setExpenseDate(e.target.value)}
-                className="w-full px-3 py-2 rounded-lg border border-slate-200 bg-white text-slate-900 text-xs font-medium focus:ring-1 focus:ring-slate-400 focus:border-slate-400"
+                className="w-full px-3 py-2 rounded-lg border border-slate-200 bg-white text-slate-900 text-xs font-medium focus:ring-1 focus:ring-blue-500 focus:border-blue-500"
               />
             </div>
 
-            {/* Invoice / Reference Number */}
             <div>
               <label className="block text-xs font-semibold text-slate-700 mb-1 flex items-center space-x-1">
                 <Hash className="w-3.5 h-3.5 text-slate-400" />
@@ -318,7 +317,7 @@ export default function LogExpenseModal({
                 value={invoiceNumber}
                 onChange={(e) => setInvoiceNumber(e.target.value)}
                 placeholder="e.g. INV-1048 or Bill #830"
-                className="w-full px-3 py-2 rounded-lg border border-slate-200 bg-white text-slate-900 text-xs font-medium focus:ring-1 focus:ring-slate-400 focus:border-slate-400"
+                className="w-full px-3 py-2 rounded-lg border border-slate-200 bg-white text-slate-900 text-xs font-medium focus:ring-1 focus:ring-blue-500 focus:border-blue-500"
               />
             </div>
           </div>
@@ -334,14 +333,13 @@ export default function LogExpenseModal({
               required
               value={description}
               onChange={(e) => setDescription(e.target.value)}
-              placeholder="e.g. Fuel for company delivery van / hardware fittings"
-              className="w-full px-3 py-2 rounded-lg border border-slate-200 bg-white text-slate-900 text-xs font-medium focus:ring-1 focus:ring-slate-400 focus:border-slate-400"
+              placeholder="e.g. Fuel for delivery van / hardware fittings"
+              className="w-full px-3 py-2 rounded-lg border border-slate-200 bg-white text-slate-900 text-xs font-medium focus:ring-1 focus:ring-blue-500 focus:border-blue-500"
             />
           </div>
 
-          {/* 2-Column Grid: Project & Expense Category Account */}
+          {/* Project & Category */}
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            {/* Project */}
             <div>
               <label className="block text-xs font-semibold text-slate-700 mb-1 flex items-center space-x-1">
                 <Briefcase className="w-3.5 h-3.5 text-slate-400" />
@@ -350,7 +348,7 @@ export default function LogExpenseModal({
               <select
                 value={projectId}
                 onChange={(e) => setProjectId(e.target.value)}
-                className="w-full px-3 py-2 rounded-lg border border-slate-200 bg-white text-slate-900 text-xs font-medium focus:ring-1 focus:ring-slate-400 focus:border-slate-400 truncate"
+                className="w-full px-3 py-2 rounded-lg border border-slate-200 bg-white text-slate-900 text-xs font-medium focus:ring-1 focus:ring-blue-500 focus:border-blue-500 truncate"
               >
                 <option value="">None / General Company Overheads</option>
                 {zohoProjects.map((p) => (
@@ -361,29 +359,88 @@ export default function LogExpenseModal({
               </select>
             </div>
 
-            {/* Expense Category Account (Default Other Expenses, Non-Editable) */}
             <div>
               <label className="block text-xs font-semibold text-slate-700 mb-1 flex items-center space-x-1">
                 <Tag className="w-3.5 h-3.5 text-slate-400" />
-                <span>Expense Category Account</span>
+                <span>Expense Account</span>
               </label>
-              <div className="w-full px-3 py-2 rounded-lg border border-slate-200 bg-slate-100 text-slate-700 text-xs font-semibold flex items-center justify-between">
-                <span>{defaultCategory.account_name || 'Other Expenses'}</span>
-                <span className="inline-flex items-center space-x-1 text-[10px] text-slate-500 font-mono">
-                  <Lock className="w-3 h-3 text-slate-400" />
-                  <span>Default</span>
-                </span>
-              </div>
+              <select
+                value={categoryId || defaultCategory.account_id}
+                onChange={(e) => setCategoryId(e.target.value)}
+                className="w-full px-3 py-2 rounded-lg border border-slate-200 bg-white text-slate-900 text-xs font-medium focus:ring-1 focus:ring-blue-500 focus:border-blue-500 truncate"
+              >
+                {categories.length > 0 ? (
+                  categories.map((cat) => (
+                    <option key={cat.account_id} value={cat.account_id}>
+                      {cat.account_name}
+                    </option>
+                  ))
+                ) : (
+                  <option value={defaultCategory.account_id}>{defaultCategory.account_name}</option>
+                )}
+              </select>
             </div>
           </div>
 
-          {/* Modal Action Buttons */}
-          <div className="flex items-center justify-end space-x-2 pt-3 border-t border-slate-100">
+          {/* Optional Receipt Attachment */}
+          <div>
+            <label className="block text-xs font-semibold text-slate-700 mb-1 flex items-center space-x-1">
+              <Paperclip className="w-3.5 h-3.5 text-slate-400" />
+              <span>Receipt Photo / PDF (Optional)</span>
+            </label>
+            <div className="flex items-center space-x-2">
+              <input
+                ref={fileInputRef}
+                type="file"
+                accept="image/*,.pdf"
+                capture="environment"
+                onChange={(e) => setReceiptFile(e.target.files?.[0] || null)}
+                className="hidden"
+              />
+              <button
+                type="button"
+                onClick={() => fileInputRef.current?.click()}
+                className="px-3 py-2 rounded-lg border border-dashed border-slate-300 bg-slate-50 hover:bg-slate-100 text-slate-700 text-xs font-semibold flex items-center space-x-2 transition cursor-pointer"
+              >
+                <Camera className="w-3.5 h-3.5 text-slate-500" />
+                <span>{receiptFile ? 'Change Attachment' : 'Attach / Snap Receipt'}</span>
+              </button>
+              {(receiptFile || existingReceiptName) && (
+                <div className="flex items-center space-x-1.5 text-xs text-slate-600 bg-slate-100 px-2.5 py-1.5 rounded-lg border border-slate-200 min-w-0">
+                  <span className="truncate max-w-[200px] font-mono text-[11px]">
+                    {receiptFile ? receiptFile.name : existingReceiptName}
+                  </span>
+                  {receiptFile && (
+                    <button
+                      type="button"
+                      onClick={() => setReceiptFile(null)}
+                      className="text-slate-400 hover:text-rose-600 cursor-pointer"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  )}
+                </div>
+              )}
+            </div>
+          </div>
+
+          {/* Export-Gated Policy Reassurance Strip */}
+          <div className="p-3 rounded-xl bg-slate-50 border border-slate-200/90 flex items-center space-x-2.5 text-xs text-slate-600">
+            <CloudOff className="w-4 h-4 text-slate-500 shrink-0" />
+            <span>
+              {editExpense?.zoho_journal_id
+                ? 'Edits are saved locally first and will update Zoho Books only when you re-export.'
+                : 'Saved locally as a draft. It will NOT be sent to Zoho Books until you export it.'}
+            </span>
+          </div>
+
+          {/* Actions */}
+          <div className="flex items-center justify-end space-x-2 pt-2 border-t border-slate-100">
             <button
               type="button"
               onClick={onClose}
               disabled={isSubmitting}
-              className="px-4 py-2 rounded-lg text-xs font-semibold bg-white border border-slate-200 text-slate-700 hover:bg-slate-50 transition"
+              className="px-4 py-2 rounded-lg text-xs font-semibold bg-white border border-slate-200 text-slate-700 hover:bg-slate-50 transition cursor-pointer"
             >
               Cancel
             </button>
@@ -391,15 +448,15 @@ export default function LogExpenseModal({
             <button
               type="submit"
               disabled={isSubmitting}
-              className="px-5 py-2 rounded-lg bg-slate-900 hover:bg-slate-800 active:bg-slate-900 text-white font-semibold text-xs border border-slate-800 shadow-xs flex items-center space-x-2 transition disabled:opacity-50"
+              className="px-5 py-2 rounded-lg bg-slate-900 hover:bg-slate-800 text-white font-semibold text-xs border border-slate-800 shadow-xs flex items-center space-x-2 transition disabled:opacity-50 cursor-pointer"
             >
               {isSubmitting ? (
                 <>
                   <div className="w-3.5 h-3.5 border-2 border-white/30 border-t-white rounded-full animate-spin"></div>
-                  <span>Saving & Syncing...</span>
+                  <span>Saving Draft...</span>
                 </>
               ) : (
-                <span>{editExpense ? 'Update Transaction' : 'Record Expense & Sync'}</span>
+                <span>{editExpense ? 'Save Draft Changes' : 'Save Local Draft'}</span>
               )}
             </button>
           </div>

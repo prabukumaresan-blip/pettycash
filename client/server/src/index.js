@@ -65,6 +65,7 @@ app.get(['/api/health', '/health'], (req, res) => {
     status: 'healthy',
     timestamp: new Date().toISOString(),
     service: 'Petty Cash Zoho Books Sync API',
+    sync_mode: 'export_gated',
     database_mode: db.isLive ? 'supabase_postgresql' : 'local_file_fallback'
   });
 });

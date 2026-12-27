@@ -4,61 +4,46 @@ const { v4: uuidv4 } = require('uuid');
 const { db } = require('../config/supabase');
 const zohoBooksService = require('../services/zohoBooksService');
 
-// GET all employees
+// GET all employees (with live Zoho balance + pending local draft deduction)
 router.get('/', async (req, res) => {
   try {
+    const forceRefresh = req.query.refresh === 'true';
+
     if (req.user && req.user.role === 'employee') {
       const emp = await db.getEmployeeById(req.user.id);
-      if (emp && (emp.email === 'shaibani@company.com' || emp.id === 'emp-shaibani')) {
-        if (!emp.petty_cash_account_id || emp.petty_cash_account_id === '3095712000009241002') {
-          emp.petty_cash_account_id = '3095712000008522002';
-          emp.petty_cash_account_name = 'Ibrahim AL Shaibani';
-          await db.saveEmployee(emp);
-        }
-      }
       if (emp && emp.petty_cash_account_id) {
         try {
-          const liveBal = await zohoBooksService.getPettyCashBalance(emp.petty_cash_account_id);
+          const liveBal = await zohoBooksService.getPettyCashBalance(emp.petty_cash_account_id, forceRefresh);
           if (typeof liveBal === 'number') {
-            emp.current_balance = liveBal;
-            await db.updateEmployeeBalance(emp.id, liveBal);
+            await db.updateEmployeeZohoBalance(emp.id, liveBal);
           }
-        } catch (zErr) {}
+        } catch {}
       }
-      const { password, ...safe } = emp || req.user;
+      const updated = await db.getEmployeeById(req.user.id);
+      const { password, ...safe } = updated || req.user;
       return res.json({ success: true, employees: [safe] });
     }
 
-    const employees = await db.getEmployees();
-    // Auto-normalize Shaibani account in employee list
-    employees.forEach(emp => {
-      if (emp.email === 'shaibani@company.com' || emp.id === 'emp-shaibani') {
-        if (!emp.petty_cash_account_id || emp.petty_cash_account_id === '3095712000009241002') {
-          emp.petty_cash_account_id = '3095712000008522002';
-          emp.petty_cash_account_name = 'Ibrahim AL Shaibani';
-        }
-      }
-    });
+    const rawEmployees = await db.getRawEmployees();
 
-    // Live sync Zoho closing balances for all employees with linked accounts in parallel
-    const syncTasks = employees
+    // Refresh live Zoho closing balances in parallel (cached 2 min unless ?refresh=true)
+    const syncTasks = rawEmployees
       .filter(emp => emp.petty_cash_account_id)
       .map(async emp => {
         try {
-          const liveBal = await zohoBooksService.getPettyCashBalance(emp.petty_cash_account_id);
+          const liveBal = await zohoBooksService.getPettyCashBalance(emp.petty_cash_account_id, forceRefresh);
           if (typeof liveBal === 'number') {
-            emp.current_balance = liveBal;
-            await db.updateEmployeeBalance(emp.id, liveBal);
+            await db.updateEmployeeZohoBalance(emp.id, liveBal);
           }
-        } catch (zErr) {
-          // Keep existing cached balance if live check errors
-        }
+        } catch {}
       });
 
     if (syncTasks.length > 0) {
       await Promise.allSettled(syncTasks);
     }
-    const safeEmployees = employees.map(e => {
+
+    const enrichedEmployees = await db.getEmployees();
+    const safeEmployees = enrichedEmployees.map(e => {
       const { password, ...safe } = e;
       return safe;
     });
@@ -80,14 +65,14 @@ router.get('/:id', async (req, res) => {
     }
     if (employee.petty_cash_account_id) {
       try {
-        const liveBal = await zohoBooksService.getPettyCashBalance(employee.petty_cash_account_id);
+        const liveBal = await zohoBooksService.getPettyCashBalance(employee.petty_cash_account_id, req.query.refresh === 'true');
         if (typeof liveBal === 'number') {
-          employee.current_balance = liveBal;
-          await db.updateEmployeeBalance(employee.id, liveBal);
+          await db.updateEmployeeZohoBalance(employee.id, liveBal);
         }
-      } catch (zErr) {}
+      } catch {}
     }
-    const { password, ...safe } = employee;
+    const refreshed = await db.getEmployeeById(req.params.id);
+    const { password, ...safe } = refreshed || employee;
     res.json({ success: true, employee: safe });
   } catch (err) {
     res.status(500).json({ success: false, error: err.message });
@@ -110,8 +95,7 @@ router.post('/', async (req, res) => {
       initial_float = 1000,
       department = 'General',
       default_project_id = null,
-      petty_cash_account_id = null,
-      auto_create_zoho_account = false
+      petty_cash_account_id = null
     } = req.body;
 
     if (!name || !email || !employee_code) {
@@ -125,8 +109,9 @@ router.post('/', async (req, res) => {
       employee_code,
       password: password || (role === 'admin' ? 'admin123' : 'emp123'),
       role,
-      initial_float: parseFloat(initial_float) || 1000,
-      current_balance: parseFloat(initial_float) || 1000,
+      initial_float: parseFloat(initial_float) || 0,
+      zoho_balance: parseFloat(initial_float) || 0,
+      current_balance: parseFloat(initial_float) || 0,
       department,
       default_project_id,
       default_project_name: null,
@@ -141,50 +126,50 @@ router.post('/', async (req, res) => {
       newEmp.default_project_name = matched ? matched.project_name : null;
     }
 
-    let targetAccId = String(petty_cash_account_id);
-    if ((email === 'shaibani@company.com' || name?.toLowerCase().includes('shaibani')) &&
-        (!targetAccId || targetAccId === '3095712000009241002')) {
-      targetAccId = '3095712000008522002';
-    }
-
-    const allAccounts = await db.getZohoAccounts();
-    let matchedAcc = allAccounts.find(a => String(a.account_id) === targetAccId);
-    if (!matchedAcc) {
-      try {
-        const liveAccRes = await zohoBooksService.makeApiRequest(`/chartofaccounts/${targetAccId}`, 'GET');
-        if (liveAccRes && liveAccRes.chart_of_account) {
-          const acc = liveAccRes.chart_of_account;
-          matchedAcc = {
-            account_id: String(acc.account_id),
-            account_name: acc.account_name,
-            account_code: acc.account_code || '',
-            account_type: acc.account_type,
-            current_balance: parseFloat(acc.closing_balance || 0)
-          };
-          await db.setZohoAccounts([...allAccounts, matchedAcc]);
+    if (petty_cash_account_id) {
+      const targetAccId = String(petty_cash_account_id);
+      const allAccounts = await db.getZohoAccounts();
+      let matchedAcc = allAccounts.find(a => String(a.account_id) === targetAccId);
+      if (!matchedAcc) {
+        try {
+          const liveAccRes = await zohoBooksService.makeApiRequest(`/chartofaccounts/${targetAccId}`, 'GET');
+          if (liveAccRes && liveAccRes.chart_of_account) {
+            const acc = liveAccRes.chart_of_account;
+            matchedAcc = {
+              account_id: String(acc.account_id),
+              account_name: acc.account_name,
+              account_code: acc.account_code || '',
+              account_type: acc.account_type,
+              current_balance: parseFloat(acc.closing_balance || 0)
+            };
+            await db.setZohoAccounts([...allAccounts, matchedAcc]);
+          }
+        } catch (err) {
+          console.warn('Direct Zoho account fetch notice:', err.message);
         }
-      } catch (err) {
-        console.warn('Direct Zoho account fetch notice:', err.message);
+      }
+
+      if (!matchedAcc) {
+        return res.status(400).json({ success: false, error: 'The selected Zoho Books petty cash account could not be found.' });
+      }
+
+      newEmp.petty_cash_account_id = matchedAcc.account_id;
+      newEmp.petty_cash_account_name = matchedAcc.account_name;
+      try {
+        const liveBal = await zohoBooksService.getPettyCashBalance(matchedAcc.account_id, true);
+        const bal = typeof liveBal === 'number' ? liveBal : (matchedAcc.current_balance || 0);
+        newEmp.initial_float = bal;
+        newEmp.zoho_balance = bal;
+        newEmp.current_balance = bal;
+      } catch {
+        newEmp.zoho_balance = matchedAcc.current_balance || 0;
+        newEmp.current_balance = newEmp.zoho_balance;
       }
     }
 
-    if (!matchedAcc) {
-      return res.status(400).json({ success: false, error: 'The selected Zoho Books petty cash account could not be found.' });
-    }
-
-    newEmp.petty_cash_account_id = matchedAcc.account_id;
-    newEmp.petty_cash_account_name = matchedAcc.account_name;
-    try {
-      const liveBal = await zohoBooksService.getPettyCashBalance(matchedAcc.account_id);
-      newEmp.initial_float = typeof liveBal === 'number' ? liveBal : (matchedAcc.current_balance || 0);
-      newEmp.current_balance = newEmp.initial_float;
-    } catch (e) {
-      newEmp.initial_float = matchedAcc.current_balance || 0;
-      newEmp.current_balance = newEmp.initial_float;
-    }
-
     const saved = await db.saveEmployee(newEmp);
-    res.status(201).json({ success: true, employee: saved });
+    const { password: _pw, ...safe } = saved;
+    res.status(201).json({ success: true, employee: safe });
   } catch (err) {
     res.status(500).json({ success: false, error: err.message });
   }
@@ -201,20 +186,20 @@ router.put('/:id', async (req, res) => {
       return res.status(404).json({ success: false, error: 'Employee not found' });
     }
 
-    if (req.body.default_project_id) {
-      const allProjects = await db.getZohoProjects();
-      const matched = allProjects.find(p => p.project_id === req.body.default_project_id);
-      req.body.default_project_name = matched ? matched.project_name : null;
+    const updates = { ...req.body };
+
+    if (updates.default_project_id !== undefined) {
+      if (updates.default_project_id) {
+        const allProjects = await db.getZohoProjects();
+        const matched = allProjects.find(p => p.project_id === updates.default_project_id);
+        updates.default_project_name = matched ? matched.project_name : null;
+      } else {
+        updates.default_project_name = null;
+      }
     }
 
-    if (req.body.petty_cash_account_id) {
-      let targetAccId = String(req.body.petty_cash_account_id);
-      if ((existing.email === 'shaibani@company.com' || (existing.name && existing.name.toLowerCase().includes('shaibani'))) &&
-          (!targetAccId || targetAccId === '3095712000009241002')) {
-        targetAccId = '3095712000008522002';
-      }
-      req.body.petty_cash_account_id = targetAccId;
-
+    if (updates.petty_cash_account_id) {
+      const targetAccId = String(updates.petty_cash_account_id);
       const allAccounts = await db.getZohoAccounts();
       let matchedAcc = allAccounts.find(a => String(a.account_id) === targetAccId);
       if (!matchedAcc) {
@@ -237,23 +222,24 @@ router.put('/:id', async (req, res) => {
       }
 
       if (matchedAcc) {
-        req.body.petty_cash_account_name = matchedAcc.account_name;
+        updates.petty_cash_account_name = matchedAcc.account_name;
         try {
-          const liveBal = await zohoBooksService.getPettyCashBalance(matchedAcc.account_id);
-          req.body.initial_float = typeof liveBal === 'number' ? liveBal : (matchedAcc.current_balance || 0);
-        } catch (e) {
-          req.body.initial_float = matchedAcc.current_balance || 0;
-        }
+          const liveBal = await zohoBooksService.getPettyCashBalance(matchedAcc.account_id, true);
+          if (typeof liveBal === 'number') {
+            updates.zoho_balance = liveBal;
+          }
+        } catch {}
       }
     }
 
     const updated = await db.saveEmployee({
       ...existing,
-      ...req.body,
+      ...updates,
       id: req.params.id
     });
 
-    res.json({ success: true, employee: updated });
+    const { password: _pw, ...safe } = updated;
+    res.json({ success: true, employee: safe });
   } catch (err) {
     res.status(500).json({ success: false, error: err.message });
   }
@@ -271,14 +257,12 @@ router.delete('/:id', async (req, res) => {
       return res.json({ success: true, message: 'Employee permanently deleted' });
     }
 
-    // Soft delete / deactivate
     const existing = await db.getEmployeeById(req.params.id);
     if (!existing) {
       return res.status(404).json({ success: false, error: 'Employee not found' });
     }
 
-    existing.is_active = false;
-    await db.saveEmployee(existing);
+    await db.saveEmployee({ ...existing, is_active: false });
     res.json({ success: true, message: 'Employee deactivated successfully' });
   } catch (err) {
     res.status(500).json({ success: false, error: err.message });
@@ -288,6 +272,9 @@ router.delete('/:id', async (req, res) => {
 // POST Replenish / Top-up employee petty cash float
 router.post('/:id/topup', async (req, res) => {
   try {
+    if (req.user && req.user.role === 'employee') {
+      return res.status(403).json({ success: false, error: 'Access denied: Admin permissions required.' });
+    }
     const { amount, notes, payment_mode = 'Bank Transfer' } = req.body;
     const emp = await db.getEmployeeById(req.params.id);
     if (!emp) {
@@ -299,9 +286,8 @@ router.post('/:id/topup', async (req, res) => {
       return res.status(400).json({ success: false, error: 'Valid top-up amount is required' });
     }
 
-    // Increase current balance
-    emp.current_balance = (parseFloat(emp.current_balance || 0) + topupAmt);
-    await db.saveEmployee(emp);
+    const nextZohoBal = Number((parseFloat(emp.zoho_balance ?? emp.current_balance ?? 0) + topupAmt).toFixed(3));
+    await db.updateEmployeeZohoBalance(emp.id, nextZohoBal);
 
     await db.addSyncLog('topup', 'success', {
       employee_id: emp.id,
@@ -310,7 +296,9 @@ router.post('/:id/topup', async (req, res) => {
       notes
     });
 
-    res.json({ success: true, employee: emp, message: `Topped up OMR ${topupAmt.toFixed(3)} successfully` });
+    const refreshed = await db.getEmployeeById(emp.id);
+    const { password: _pw, ...safe } = refreshed;
+    res.json({ success: true, employee: safe, message: `Topped up OMR ${topupAmt.toFixed(3)} successfully` });
   } catch (err) {
     res.status(500).json({ success: false, error: err.message });
   }
@@ -319,17 +307,23 @@ router.post('/:id/topup', async (req, res) => {
 // POST Create dedicated Zoho Books Petty Cash account for employee
 router.post('/:id/create-zoho-account', async (req, res) => {
   try {
+    if (req.user && req.user.role === 'employee') {
+      return res.status(403).json({ success: false, error: 'Access denied: Admin permissions required.' });
+    }
     const emp = await db.getEmployeeById(req.params.id);
     if (!emp) {
       return res.status(404).json({ success: false, error: 'Employee not found' });
     }
 
     const zohoAcc = await zohoBooksService.createEmployeePettyCashAccount(emp);
-    emp.petty_cash_account_id = zohoAcc.account_id;
-    emp.petty_cash_account_name = zohoAcc.account_name || `Petty Cash - ${emp.name}`;
-    await db.saveEmployee(emp);
+    const updated = await db.saveEmployee({
+      ...emp,
+      petty_cash_account_id: zohoAcc.account_id,
+      petty_cash_account_name: zohoAcc.account_name || `Petty Cash - ${emp.name}`
+    });
 
-    res.json({ success: true, employee: emp, zoho_account: zohoAcc });
+    const { password: _pw, ...safe } = updated;
+    res.json({ success: true, employee: safe, zoho_account: zohoAcc });
   } catch (err) {
     res.status(500).json({ success: false, error: err.message });
   }

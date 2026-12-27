@@ -4,20 +4,31 @@ const { db } = require('../config/supabase');
 const zohoBooksService = require('../services/zohoBooksService');
 const syncService = require('../services/syncService');
 
-// GET Zoho connection status & token health
+// GET Zoho connection status, token health & sync mode telemetry
 router.get('/status', async (req, res) => {
   try {
-    const config = await db.getZohoConfig();
-    const accounts = await db.getZohoAccounts();
-    const projects = await db.getZohoProjects();
-    const contacts = await db.getZohoContacts();
+    const [config, accounts, projects, contacts, allExpenses] = await Promise.all([
+      db.getZohoConfig(),
+      db.getZohoAccounts(),
+      db.getZohoProjects(),
+      db.getZohoContacts(),
+      db.getExpenses({})
+    ]);
 
     const isTokenExpired = config.token_expires_at
       ? new Date(config.token_expires_at).getTime() < Date.now()
       : true;
 
+    const unsyncedDraftsCount = allExpenses.filter(e => !e.is_exported && !e.zoho_journal_id).length;
+    const failedSyncCount = allExpenses.filter(e => e.sync_status === 'failed').length;
+    const exportedSyncedCount = allExpenses.filter(e => e.is_exported && e.sync_status === 'synced').length;
+
     res.json({
       success: true,
+      sync_policy: {
+        mode: 'export_gated',
+        description: 'Expenses stay local as drafts until exported. Zoho Books is written to strictly at export time.'
+      },
       config: {
         client_id: config.client_id ? '••••••••' + config.client_id.slice(-6) : '',
         raw_client_id: config.client_id || '',
@@ -27,20 +38,22 @@ router.get('/status', async (req, res) => {
               ? `${req.headers['x-forwarded-proto'] || (req.secure ? 'https' : 'http')}://${req.headers['x-forwarded-host'] || req.headers.host}/api/zoho/callback`
               : 'https://pettycash-pearl.vercel.app/api/zoho/callback'),
         organization_id: config.organization_id || '',
-        organization_name: config.organization_name || 'Zoho Books Demo Org',
+        organization_name: config.organization_name || 'Bright Flowers Trading LLC',
         dc_region: config.dc_region || 'com',
         is_connected: Boolean(config.is_connected && config.refresh_token && !config.refresh_token.includes('demo_')),
         has_refresh_token: Boolean(config.refresh_token && !config.refresh_token.includes('demo_')),
         mock_mode: Boolean(config.mock_mode),
         token_expires_at: config.token_expires_at,
         is_token_expired: isTokenExpired,
-        last_sync_at: config.last_sync_at,
-        auto_sync_interval_mins: config.auto_sync_interval_mins || 15
+        last_sync_at: config.last_sync_at
       },
       counts: {
         accounts: accounts.length,
         projects: projects.length,
-        contacts: contacts.length
+        contacts: contacts.length,
+        unsynced_drafts: unsyncedDraftsCount,
+        failed_sync: failedSyncCount,
+        exported_synced: exportedSyncedCount
       }
     });
   } catch (err) {
@@ -77,15 +90,15 @@ router.get('/callback', async (req, res) => {
 
   try {
     await zohoBooksService.handleOAuthCallback(code, req);
-    // Run an initial sync after connecting
-    await syncService.runFullSync();
+    // Sync read-only reference data (Chart of Accounts, Projects, Balances) — NEVER pushes local drafts!
+    await syncService.syncReferenceData();
     res.redirect(`${frontendUrl}/?zoho_connected=true`);
   } catch (err) {
     res.redirect(`${frontendUrl}/?zoho_error=${encodeURIComponent(err.message)}`);
   }
 });
 
-// POST Update Zoho Books Settings (Client ID, Secret, Org ID, DC Region, Mock Mode)
+// POST Update Zoho Books Settings (Admin only)
 router.post('/settings', async (req, res) => {
   try {
     if (req.user && req.user.role === 'employee') {
@@ -117,21 +130,39 @@ router.post('/settings', async (req, res) => {
   }
 });
 
-// POST Trigger manual full sync
+// POST Trigger manual REFERENCE DATA sync (Chart of Accounts, Projects, Contacts, Live Zoho Balances)
+// Strictly NEVER pushes unexported expenses or deletes local drafts!
 router.post('/sync', async (req, res) => {
   try {
-    const result = await syncService.runFullSync();
+    const result = await syncService.syncReferenceData();
+    res.json({
+      success: true,
+      result,
+      message: 'Refreshed Zoho Books Accounts, Projects, and live balances (local drafts untouched).'
+    });
+  } catch (err) {
+    res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+// POST Admin-only explicit reconciliation of already-exported expenses against Zoho Books
+router.post('/reconcile', async (req, res) => {
+  try {
+    if (req.user && req.user.role !== 'admin') {
+      return res.status(403).json({ success: false, error: 'Administrator permissions required.' });
+    }
+    const result = await zohoBooksService.reconcileExportedExpenses();
     res.json({ success: true, result });
   } catch (err) {
     res.status(500).json({ success: false, error: err.message });
   }
 });
 
-// GET Synced Chart of Accounts (categorized into expense accounts & petty cash accounts)
+// GET Synced Chart of Accounts
 router.get('/chart-of-accounts', async (req, res) => {
   try {
     let accounts = await db.getZohoAccounts();
-    const shouldRefresh = req.query.refresh === 'true' || !accounts || accounts.length === 0 || (accounts.length <= 8 && accounts[0]?.account_id?.startsWith('acc-exp-'));
+    const shouldRefresh = req.query.refresh === 'true' || !accounts || accounts.length === 0;
     if (shouldRefresh) {
       try {
         accounts = await zohoBooksService.syncChartOfAccounts();
@@ -158,15 +189,11 @@ router.get('/chart-of-accounts', async (req, res) => {
   }
 });
 
-// GET Synced Projects (auto-syncs from Zoho Books if empty, stale, or forced refresh)
+// GET Synced Projects
 router.get('/projects', async (req, res) => {
   try {
     let projects = await db.getZohoProjects();
-    const shouldRefresh = req.query.refresh === 'true' ||
-                          !projects ||
-                          projects.length === 0 ||
-                          (projects.length <= 4 && projects[0]?.project_id?.startsWith('proj-')) ||
-                          !projects.some(p => p.project_name === 'GENERIC PROJECT');
+    const shouldRefresh = req.query.refresh === 'true' || !projects || projects.length === 0;
     if (shouldRefresh) {
       try {
         projects = await zohoBooksService.syncProjects();
@@ -180,7 +207,7 @@ router.get('/projects', async (req, res) => {
   }
 });
 
-// GET Synced Contacts (Customers & Vendors)
+// GET Synced Contacts
 router.get('/contacts', async (req, res) => {
   try {
     const contacts = await db.getZohoContacts();

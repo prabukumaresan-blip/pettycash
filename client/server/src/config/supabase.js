@@ -996,6 +996,48 @@ function saveLocalData(data) {
   }
 }
 
+// Helper: compute transparent balance fields for an employee
+// zoho_balance: official closing balance from Zoho Books (includes only synced expenses)
+// pending_export_total: sum of local draft/unsynced expenses NOT YET in Zoho Books
+// available_balance / current_balance: zoho_balance - pending_export_total
+function computeEmployeeBalanceView(emp, allExpenses = []) {
+  if (!emp) return emp;
+  const empNameLower = (emp.name || '').toLowerCase().trim();
+  const empExpenses = (allExpenses || []).filter(e =>
+    e.employee_id === emp.id ||
+    (empNameLower && e.employee_name && e.employee_name.toLowerCase().trim() === empNameLower)
+  );
+
+  // Expenses that have NEVER been pushed to Zoho Books yet
+  const unsyncedLocal = empExpenses.filter(e => !e.zoho_journal_id && e.sync_status !== 'synced');
+  const pendingExportTotal = unsyncedLocal.reduce((sum, e) => sum + parseFloat(e.amount || 0), 0);
+
+  // Count of all unexported expenses (draft + staged + failed)
+  const unexported = empExpenses.filter(e => !e.is_exported);
+  const unexportedTotal = unexported.reduce((sum, e) => sum + parseFloat(e.amount || 0), 0);
+  const stagedCount = unexported.filter(e => Boolean(e.added_to_report)).length;
+  const draftCount = unexported.length - stagedCount;
+
+  const baseZohoBalance = emp.zoho_balance !== undefined && emp.zoho_balance !== null
+    ? parseFloat(emp.zoho_balance)
+    : parseFloat(emp.current_balance !== undefined && emp.current_balance !== null ? emp.current_balance : (emp.initial_float || 0));
+
+  const availableBalance = Number((baseZohoBalance - pendingExportTotal).toFixed(3));
+
+  return {
+    ...emp,
+    zoho_balance: Number(baseZohoBalance.toFixed(3)),
+    pending_export_total: Number(pendingExportTotal.toFixed(3)),
+    pending_export_count: unsyncedLocal.length,
+    unexported_total: Number(unexportedTotal.toFixed(3)),
+    unexported_count: unexported.length,
+    draft_count: draftCount,
+    staged_count: stagedCount,
+    available_balance: availableBalance,
+    current_balance: availableBalance
+  };
+}
+
 // Unified Database Access Layer
 const db = {
   get isLive() {
@@ -1005,7 +1047,8 @@ const db = {
 
   async getZohoConfig() {
     let cfg = null;
-    if (isLiveSupabase) {
+    const live = await ensureLiveSupabase();
+    if (live) {
       const { data, error } = await supabase.from('zoho_config').select('*').eq('id', 1).single();
       if (!error && data) cfg = data;
     }
@@ -1026,8 +1069,13 @@ const db = {
   },
 
   async updateZohoConfig(updates) {
-    if (isLiveSupabase) {
-      await supabase.from('zoho_config').update({ ...updates, updated_at: new Date().toISOString() }).eq('id', 1);
+    const live = await ensureLiveSupabase();
+    if (live) {
+      try {
+        await supabase.from('zoho_config').update({ ...updates, updated_at: new Date().toISOString() }).eq('id', 1);
+      } catch (err) {
+        console.warn('Supabase zoho_config update notice:', err.message);
+      }
     }
     const store = loadLocalData();
     store.zoho_config = { ...store.zoho_config, ...updates, updated_at: new Date().toISOString() };
@@ -1035,55 +1083,97 @@ const db = {
     return store.zoho_config;
   },
 
-  async getEmployees() {
+  async getRawEmployees() {
     const live = await ensureLiveSupabase();
     if (live) {
       const { data, error } = await supabase.from('employees').select('*').order('name');
       if (!error && data && data.length) return data;
     }
     const store = loadLocalData();
-    return store.employees;
+    return store.employees || [];
+  },
+
+  async getEmployees() {
+    const [employees, expenses] = await Promise.all([
+      this.getRawEmployees(),
+      this.getExpenses({})
+    ]);
+    return employees.map(emp => computeEmployeeBalanceView(emp, expenses));
   },
 
   async getEmployeeById(id) {
+    let emp = null;
     const live = await ensureLiveSupabase();
     if (live) {
       const { data, error } = await supabase.from('employees').select('*').eq('id', id).single();
-      if (!error && data) return data;
+      if (!error && data) emp = data;
     }
-    const store = loadLocalData();
-    return store.employees.find(e => e.id === id);
+    if (!emp) {
+      const store = loadLocalData();
+      emp = (store.employees || []).find(e => e.id === id);
+    }
+    if (!emp) return null;
+    const expenses = await this.getExpenses({ employee_id: emp.id });
+    return computeEmployeeBalanceView(emp, expenses);
   },
 
   async saveEmployee(employee) {
+    // Strip computed display-only fields before persisting
+    const {
+      pending_export_total,
+      pending_export_count,
+      unexported_total,
+      unexported_count,
+      draft_count,
+      staged_count,
+      available_balance,
+      ...persistEmp
+    } = employee;
+
     const live = await ensureLiveSupabase();
     if (live) {
-      const { data, error } = await supabase.from('employees').upsert(employee).select().single();
-      if (!error && data) return data;
+      const allowedEmpCols = [
+        'id', 'auth_user_id', 'name', 'email', 'employee_code', 'password', 'role',
+        'petty_cash_account_id', 'petty_cash_account_name', 'initial_float',
+        'current_balance', 'default_project_id', 'default_project_name',
+        'department', 'is_active', 'created_at', 'updated_at'
+      ];
+      const dbEmp = {};
+      allowedEmpCols.forEach(col => {
+        if (persistEmp[col] !== undefined) dbEmp[col] = persistEmp[col];
+      });
+      dbEmp.updated_at = new Date().toISOString();
+      const { error } = await supabase.from('employees').upsert(dbEmp);
+      if (error) console.warn('Supabase employee upsert notice:', error.message);
     }
+
     const store = loadLocalData();
-    const idx = store.employees.findIndex(e => e.id === employee.id);
+    const idx = store.employees.findIndex(e => e.id === persistEmp.id);
     if (idx >= 0) {
-      store.employees[idx] = { ...store.employees[idx], ...employee, updated_at: new Date().toISOString() };
+      const existing = store.employees[idx];
+      const nextZohoBal = persistEmp.zoho_balance !== undefined
+        ? parseFloat(persistEmp.zoho_balance)
+        : (existing.zoho_balance !== undefined ? parseFloat(existing.zoho_balance) : parseFloat(existing.current_balance || existing.initial_float || 0));
+      store.employees[idx] = {
+        ...existing,
+        ...persistEmp,
+        zoho_balance: nextZohoBal,
+        updated_at: new Date().toISOString()
+      };
     } else {
-      const startFloat = employee.initial_float !== undefined ? employee.initial_float : 1000;
+      const startFloat = persistEmp.initial_float !== undefined ? parseFloat(persistEmp.initial_float) : 1000;
+      const startZohoBal = persistEmp.zoho_balance !== undefined ? parseFloat(persistEmp.zoho_balance) : startFloat;
       store.employees.push({
-        ...employee,
+        ...persistEmp,
         initial_float: startFloat,
-        current_balance: startFloat,
+        zoho_balance: startZohoBal,
+        current_balance: startZohoBal,
         created_at: new Date().toISOString(),
         updated_at: new Date().toISOString()
       });
     }
     saveLocalData(store);
-    
-    // Recalculate balance if it was an update and expenses might exist
-    if (idx >= 0) {
-      await this.recalculateBalance(employee.id);
-      return this.getEmployeeById(employee.id);
-    }
-    
-    return store.employees[store.employees.length - 1];
+    return await this.getEmployeeById(persistEmp.id);
   },
 
   async deleteEmployee(id) {
@@ -1099,20 +1189,13 @@ const db = {
 
   async recalculateBalance(employeeId) {
     const store = loadLocalData();
-    const emp = store.employees.find(e => e.id === employeeId);
+    const emp = (store.employees || []).find(e => e.id === employeeId);
     if (!emp) return;
 
-    // Do NOT recalculate or overwrite balance for employees linked to a Zoho Books petty cash account.
-    // The balance is strictly controlled by Zoho Books live closing balance.
-    if (emp.petty_cash_account_id) {
-      return;
-    }
-
-    const totalSpent = store.expenses
-      .filter(ex => ex.employee_id === employeeId)
-      .reduce((sum, ex) => sum + parseFloat(ex.amount || 0), 0);
-
-    emp.current_balance = (parseFloat(emp.initial_float || 0) - totalSpent);
+    const computed = computeEmployeeBalanceView(emp, store.expenses || []);
+    emp.zoho_balance = computed.zoho_balance;
+    emp.current_balance = computed.available_balance;
+    emp.updated_at = new Date().toISOString();
     saveLocalData(store);
 
     const live = await ensureLiveSupabase();
@@ -1123,19 +1206,34 @@ const db = {
     }
   },
 
-  async updateEmployeeBalance(employeeId, newBalance) {
+  // Update the official Zoho Books closing balance for an employee (recomputes available balance after local drafts)
+  async updateEmployeeZohoBalance(employeeId, liveZohoBalance) {
+    const parsedZohoBal = parseFloat(liveZohoBalance);
+    if (isNaN(parsedZohoBal)) return;
+
     const store = loadLocalData();
-    const emp = store.employees.find(e => e.id === employeeId);
+    const emp = (store.employees || []).find(e => e.id === employeeId);
+    let availableBal = parsedZohoBal;
     if (emp) {
-      emp.current_balance = parseFloat(newBalance);
+      emp.zoho_balance = parsedZohoBal;
+      const computed = computeEmployeeBalanceView(emp, store.expenses || []);
+      emp.current_balance = computed.available_balance;
+      availableBal = computed.available_balance;
       emp.updated_at = new Date().toISOString();
       saveLocalData(store);
     }
 
     const live = await ensureLiveSupabase();
     if (live) {
-      await supabase.from('employees').update({ current_balance: parseFloat(newBalance) }).eq('id', employeeId);
+      try {
+        await supabase.from('employees').update({ current_balance: availableBal }).eq('id', employeeId);
+      } catch {}
     }
+  },
+
+  // Alias kept for backward compatibility
+  async updateEmployeeBalance(employeeId, newZohoBalance) {
+    return this.updateEmployeeZohoBalance(employeeId, newZohoBalance);
   },
 
   async getExpenses(filters = {}) {
@@ -1157,127 +1255,139 @@ const db = {
       }
       const { data, error } = await query;
       if (!error && data) {
+        let filtered = data;
         if (filters.search) {
           const s = filters.search.toLowerCase();
-          return data.filter(e =>
+          filtered = filtered.filter(e =>
             (e.description && e.description.toLowerCase().includes(s)) ||
             (e.category_name && e.category_name.toLowerCase().includes(s)) ||
             (e.employee_name && e.employee_name.toLowerCase().includes(s)) ||
-            (e.invoice_number && e.invoice_number.toLowerCase().includes(s))
+            (e.invoice_number && e.invoice_number.toLowerCase().includes(s)) ||
+            (e.project_name && e.project_name.toLowerCase().includes(s)) ||
+            (e.report_id && e.report_id.toLowerCase().includes(s))
           );
         }
-        return data;
+        return filtered;
       }
     }
+
     const store = loadLocalData();
-      list = [...store.expenses];
-      if (filters.employee_id) {
-        const targetEmp = (store.employees || []).find(emp => emp.id === filters.employee_id);
-        const empName = targetEmp?.name?.toLowerCase().trim();
-        list = list.filter(e =>
-          e.employee_id === filters.employee_id ||
-          (empName && e.employee_name && e.employee_name.toLowerCase().trim() === empName)
-        );
-      }
-      if (filters.project_id) list = list.filter(e => e.project_id === filters.project_id);
-      if (filters.start_date) list = list.filter(e => e.expense_date >= filters.start_date);
-      if (filters.end_date) list = list.filter(e => e.expense_date <= filters.end_date);
-      if (filters.added_to_report !== undefined && filters.added_to_report !== '') {
-        const boolVal = filters.added_to_report === true || filters.added_to_report === 'true';
-        list = list.filter(e => Boolean(e.added_to_report) === boolVal);
-      }
-      if (filters.is_exported !== undefined && filters.is_exported !== '') {
-        const boolVal = filters.is_exported === true || filters.is_exported === 'true';
-        list = list.filter(e => Boolean(e.is_exported) === boolVal);
-      }
-      if (filters.search) {
-        const s = filters.search.toLowerCase();
-        list = list.filter(e =>
-          (e.description && e.description.toLowerCase().includes(s)) ||
-          (e.category_name && e.category_name.toLowerCase().includes(s)) ||
-          (e.employee_name && e.employee_name.toLowerCase().includes(s)) ||
-          (e.invoice_number && e.invoice_number.toLowerCase().includes(s))
-        );
-      }
-      // Ensure returned list is cleanly deduplicated by zoho_journal_id
-      const seenZoho = new Set();
-      list = list.filter((e) => {
-        if (!e.zoho_journal_id) return true;
+    list = [...(store.expenses || [])];
+    if (filters.employee_id) {
+      const targetEmp = (store.employees || []).find(emp => emp.id === filters.employee_id);
+      const empName = targetEmp?.name?.toLowerCase().trim();
+      list = list.filter(e =>
+        e.employee_id === filters.employee_id ||
+        (empName && e.employee_name && e.employee_name.toLowerCase().trim() === empName)
+      );
+    }
+    if (filters.project_id) list = list.filter(e => String(e.project_id) === String(filters.project_id));
+    if (filters.start_date) list = list.filter(e => e.expense_date >= filters.start_date);
+    if (filters.end_date) list = list.filter(e => e.expense_date <= filters.end_date);
+    if (filters.added_to_report !== undefined && filters.added_to_report !== '') {
+      const boolVal = filters.added_to_report === true || filters.added_to_report === 'true';
+      list = list.filter(e => Boolean(e.added_to_report) === boolVal);
+    }
+    if (filters.is_exported !== undefined && filters.is_exported !== '') {
+      const boolVal = filters.is_exported === true || filters.is_exported === 'true';
+      list = list.filter(e => Boolean(e.is_exported) === boolVal);
+    }
+    if (filters.search) {
+      const s = filters.search.toLowerCase();
+      list = list.filter(e =>
+        (e.description && e.description.toLowerCase().includes(s)) ||
+        (e.category_name && e.category_name.toLowerCase().includes(s)) ||
+        (e.employee_name && e.employee_name.toLowerCase().includes(s)) ||
+        (e.invoice_number && e.invoice_number.toLowerCase().includes(s)) ||
+        (e.project_name && e.project_name.toLowerCase().includes(s)) ||
+        (e.report_id && e.report_id.toLowerCase().includes(s))
+      );
+    }
+
+    // Deduplicate by id and non-null zoho_journal_id
+    const seenIds = new Set();
+    const seenZoho = new Set();
+    list = list.filter((e) => {
+      if (e.id && seenIds.has(String(e.id))) return false;
+      if (e.id) seenIds.add(String(e.id));
+      if (e.zoho_journal_id) {
         const zid = String(e.zoho_journal_id);
         if (seenZoho.has(zid)) return false;
         seenZoho.add(zid);
-        return true;
-      });
-      list.sort((a, b) => new Date(b.expense_date) - new Date(a.expense_date));
-      return list;
+      }
+      return true;
+    });
+
+    list.sort((a, b) => {
+      const dateA = a.expense_date || '';
+      const dateB = b.expense_date || '';
+      if (dateA !== dateB) return dateB.localeCompare(dateA);
+      const timeA = a.created_at ? new Date(a.created_at).getTime() : 0;
+      const timeB = b.created_at ? new Date(b.created_at).getTime() : 0;
+      return timeB - timeA;
+    });
+    return list;
+  },
+
+  async getExpensesByIds(ids = []) {
+    if (!Array.isArray(ids) || ids.length === 0) return [];
+    const idSet = new Set(ids.map(String));
+    const all = await this.getExpenses({});
+    return all.filter(e =>
+      idSet.has(String(e.id)) ||
+      (e.zoho_journal_id && idSet.has(String(e.zoho_journal_id)))
+    );
   },
 
   async getExpenseById(id) {
-    if (isLiveSupabase) {
-      const { data } = await supabase.from('expenses').select('*').or(`id.eq.${id},zoho_journal_id.eq.${id}`).single();
+    const live = await ensureLiveSupabase();
+    if (live) {
+      const { data } = await supabase.from('expenses').select('*').or(`id.eq.${id},zoho_journal_id.eq.${id}`).maybeSingle();
       if (data) return data;
     }
     const store = loadLocalData();
-    return store.expenses.find(e => 
-      String(e.id) === String(id) || 
-      (e.zoho_journal_id && String(e.zoho_journal_id) === String(id)) ||
-      (e.invoice_number && String(e.invoice_number) === String(id))
+    return (store.expenses || []).find(e =>
+      String(e.id) === String(id) ||
+      (e.zoho_journal_id && String(e.zoho_journal_id) === String(id))
     );
   },
 
   async saveExpense(expense) {
     const store = loadLocalData();
-    const emp = store.employees.find(e => e.id === expense.employee_id);
+    const emp = (store.employees || []).find(e => e.id === expense.employee_id);
     if (emp) {
       expense.employee_name = emp.name;
     }
 
-    // Match existing by exact id first, then zoho_journal_id, then (employee_id + invoice_number)
-    const existing = store.expenses.find(e => 
-      (expense.id && e.id === expense.id) || 
-      (expense.zoho_journal_id && e.zoho_journal_id && String(e.zoho_journal_id) === String(expense.zoho_journal_id)) ||
-      (expense.employee_id && expense.invoice_number && e.employee_id === expense.employee_id && e.invoice_number && String(e.invoice_number) === String(expense.invoice_number))
+    // Match strictly by exact id or exact zoho_journal_id (NEVER match by invoice_number to avoid colliding receipts!)
+    const existing = (store.expenses || []).find(e =>
+      (expense.id && String(e.id) === String(expense.id)) ||
+      (expense.zoho_journal_id && e.zoho_journal_id && String(e.zoho_journal_id) === String(expense.zoho_journal_id))
     );
 
     if (existing) {
-      // If incoming expense has a different ID (e.g. Zoho ID vs local exp- ID), adopt the local ID or preserve consistency
-      if (!expense.id) {
-        expense.id = existing.id;
+      if (!expense.id) expense.id = existing.id;
+      if (expense.added_to_report === undefined) {
+        expense.added_to_report = existing.added_to_report ?? false;
+        expense.added_to_report_at = existing.added_to_report_at ?? null;
       }
-      if (expense.added_to_report === undefined && existing.added_to_report !== undefined) {
-        expense.added_to_report = existing.added_to_report;
-        expense.added_to_report_at = existing.added_to_report_at;
+      if (expense.is_exported === undefined) {
+        expense.is_exported = existing.is_exported ?? false;
+        expense.exported_at = existing.exported_at ?? null;
       }
-      if (expense.is_exported === undefined && existing.is_exported !== undefined) {
-        expense.is_exported = existing.is_exported;
-        expense.exported_at = existing.exported_at;
+      if (expense.report_id === undefined) {
+        expense.report_id = existing.report_id ?? null;
       }
-      if (!expense.report_id && existing.report_id) {
-        expense.report_id = existing.report_id;
+      if (expense.recall_status === undefined) {
+        expense.recall_status = existing.recall_status ?? null;
+        expense.recall_reason = existing.recall_reason ?? null;
+        expense.recall_requested_at = existing.recall_requested_at ?? null;
+        expense.recall_requested_by = existing.recall_requested_by ?? null;
+        expense.recall_reviewed_by = existing.recall_reviewed_by ?? null;
+        expense.recall_reviewed_at = existing.recall_reviewed_at ?? null;
       }
-      if (expense.recall_status === undefined && existing.recall_status !== undefined) {
-        expense.recall_status = existing.recall_status;
-        expense.recall_reason = existing.recall_reason;
-        expense.recall_requested_at = existing.recall_requested_at;
-        expense.recall_requested_by = existing.recall_requested_by;
-        expense.recall_reviewed_by = existing.recall_reviewed_by;
-        expense.recall_reviewed_at = existing.recall_reviewed_at;
-      }
-      if (!expense.project_id && existing.project_id) {
-        expense.project_id = existing.project_id;
-      }
-      if (!expense.project_name && existing.project_name) {
-        expense.project_name = existing.project_name;
-      }
-      if (!expense.invoice_number && existing.invoice_number) {
-        expense.invoice_number = existing.invoice_number;
-      }
-      if (!expense.receipt_url && existing.receipt_url) {
-        expense.receipt_url = existing.receipt_url;
-      }
-      if (!expense.receipt_file_name && existing.receipt_file_name) {
-        expense.receipt_file_name = existing.receipt_file_name;
-      }
+      if (expense.receipt_url === undefined) expense.receipt_url = existing.receipt_url ?? null;
+      if (expense.receipt_file_name === undefined) expense.receipt_file_name = existing.receipt_file_name ?? null;
     } else {
       if (expense.added_to_report === undefined) {
         expense.added_to_report = false;
@@ -1290,23 +1400,21 @@ const db = {
       if (expense.recall_status === undefined) {
         expense.recall_status = null;
       }
-    }
-
-    // Resolve project_name from cached projects if missing
-    if (store.zoho_projects && (!expense.project_name || !expense.project_id)) {
-      if (expense.project_id && !expense.project_name) {
-        const p = store.zoho_projects.find(proj => String(proj.project_id) === String(expense.project_id));
-        if (p) expense.project_name = p.project_name;
-      } else if (!expense.project_id && expense.customer_id) {
-        const p = store.zoho_projects.find(proj => String(proj.customer_id) === String(expense.customer_id));
-        if (p) {
-          expense.project_id = p.project_id;
-          expense.project_name = p.project_name;
-        }
+      if (!expense.sync_status) {
+        expense.sync_status = 'pending';
       }
     }
 
-    if (isLiveSupabase) {
+    // Resolve project_name from cached projects if missing
+    if (store.zoho_projects && expense.project_id && !expense.project_name) {
+      const p = store.zoho_projects.find(proj => String(proj.project_id) === String(expense.project_id));
+      if (p) expense.project_name = p.project_name;
+    }
+
+    const nowIso = new Date().toISOString();
+    const live = await ensureLiveSupabase();
+
+    if (live) {
       const allowedCols = [
         'id', 'employee_id', 'employee_name', 'expense_date', 'amount',
         'category_id', 'category_name', 'description', 'project_id',
@@ -1322,14 +1430,18 @@ const db = {
       allowedCols.forEach(col => {
         if (expense[col] !== undefined) dbExpense[col] = expense[col];
       });
+      // Keep Supabase check-constraint compatible ('pending', 'synced', 'failed')
+      if (dbExpense.sync_status === 'not_synced' || dbExpense.sync_status === 'modified') {
+        dbExpense.sync_status = 'pending';
+      }
+      dbExpense.updated_at = nowIso;
 
       const { data, error } = await supabase.from('expenses').upsert(dbExpense).select().single();
       if (!error && data) {
-        // Keep local store in sync with Supabase
         if (existing) {
-          Object.assign(existing, expense, data, { updated_at: new Date().toISOString() });
+          Object.assign(existing, expense, data, { updated_at: nowIso });
         } else {
-          store.expenses.unshift({ ...expense, ...data, created_at: new Date().toISOString(), updated_at: new Date().toISOString() });
+          store.expenses.unshift({ ...expense, ...data, created_at: data.created_at || nowIso, updated_at: nowIso });
         }
         saveLocalData(store);
         await this.recalculateBalance(expense.employee_id);
@@ -1342,28 +1454,13 @@ const db = {
     if (existing) {
       Object.assign(existing, expense, {
         id: existing.id || expense.id,
-        updated_at: new Date().toISOString()
+        updated_at: nowIso
       });
-      // Synchronize any sister records sharing the same zoho_journal_id
-      if (existing.zoho_journal_id) {
-        store.expenses.forEach(e => {
-          if (e !== existing && e.zoho_journal_id && String(e.zoho_journal_id) === String(existing.zoho_journal_id)) {
-            if (expense.added_to_report !== undefined) {
-              e.added_to_report = expense.added_to_report;
-              e.added_to_report_at = expense.added_to_report_at;
-            }
-            if (expense.is_exported !== undefined) {
-              e.is_exported = expense.is_exported;
-              e.exported_at = expense.exported_at;
-            }
-          }
-        });
-      }
     } else {
       store.expenses.unshift({
         ...expense,
-        created_at: new Date().toISOString(),
-        updated_at: new Date().toISOString()
+        created_at: expense.created_at || nowIso,
+        updated_at: nowIso
       });
     }
     saveLocalData(store);
@@ -1373,156 +1470,12 @@ const db = {
 
   async saveExpensesBatch(expensesList = []) {
     if (!Array.isArray(expensesList) || expensesList.length === 0) return [];
-    const store = loadLocalData();
-    const empMap = new Map((store.employees || []).map(e => [e.id, e.name]));
-    const affectedEmployeeIds = new Set();
-    const processedList = [];
-
-    // Map existing expenses by authoritative identifiers (objects, not fragile array indices)
-    const existingByZohoId = new Map();
-    const existingById = new Map();
-    const existingByEmpAndInvoice = new Map();
-
-    store.expenses.forEach((e) => {
-      if (e.zoho_journal_id) existingByZohoId.set(String(e.zoho_journal_id), e);
-      if (e.id) existingById.set(String(e.id), e);
-      if (e.employee_id && e.invoice_number) existingByEmpAndInvoice.set(`${e.employee_id}_${e.invoice_number}`, e);
-    });
-
-    const toInsert = [];
-
+    const results = [];
     for (const exp of expensesList) {
-      const expense = { ...exp };
-      if (empMap.has(expense.employee_id)) {
-        expense.employee_name = empMap.get(expense.employee_id);
-      }
-
-      // Find existing
-      let existing = null;
-      if (expense.zoho_journal_id && existingByZohoId.has(String(expense.zoho_journal_id))) {
-        existing = existingByZohoId.get(String(expense.zoho_journal_id));
-      } else if (expense.id && existingById.has(String(expense.id))) {
-        existing = existingById.get(String(expense.id));
-      } else if (expense.employee_id && expense.invoice_number && existingByEmpAndInvoice.has(`${expense.employee_id}_${expense.invoice_number}`)) {
-        existing = existingByEmpAndInvoice.get(`${expense.employee_id}_${expense.invoice_number}`);
-      }
-
-      if (existing) {
-        if (!expense.id) expense.id = existing.id;
-        // CRITICAL: Preserve local reporting and export workflow flags from existing expense!
-        // Zoho Books sync NEVER manages added_to_report or is_exported - do not let sync clobber them!
-        expense.added_to_report = existing.added_to_report !== undefined ? existing.added_to_report : (expense.added_to_report || false);
-        expense.added_to_report_at = existing.added_to_report ? (existing.added_to_report_at || expense.added_to_report_at || null) : null;
-        expense.is_exported = existing.is_exported !== undefined ? existing.is_exported : (expense.is_exported || false);
-        expense.exported_at = existing.is_exported ? (existing.exported_at || expense.exported_at || null) : null;
-        expense.report_id = existing.report_id || expense.report_id || null;
-        expense.recall_status = existing.recall_status !== undefined ? existing.recall_status : (expense.recall_status || null);
-        expense.recall_reason = existing.recall_reason !== undefined ? existing.recall_reason : (expense.recall_reason || null);
-        expense.recall_requested_at = existing.recall_requested_at !== undefined ? existing.recall_requested_at : (expense.recall_requested_at || null);
-        expense.recall_requested_by = existing.recall_requested_by !== undefined ? existing.recall_requested_by : (expense.recall_requested_by || null);
-        expense.recall_reviewed_by = existing.recall_reviewed_by !== undefined ? existing.recall_reviewed_by : (expense.recall_reviewed_by || null);
-        expense.recall_reviewed_at = existing.recall_reviewed_at !== undefined ? existing.recall_reviewed_at : (expense.recall_reviewed_at || null);
-
-        if (!expense.project_id && existing.project_id) expense.project_id = existing.project_id;
-        if (!expense.project_name && existing.project_name) expense.project_name = existing.project_name;
-        if (!expense.invoice_number && existing.invoice_number) expense.invoice_number = existing.invoice_number;
-        if (!expense.receipt_url && existing.receipt_url) expense.receipt_url = existing.receipt_url;
-        if (!expense.receipt_file_name && existing.receipt_file_name) expense.receipt_file_name = existing.receipt_file_name;
-
-        Object.assign(existing, expense, {
-          id: existing.id || expense.id,
-          added_to_report: expense.added_to_report,
-          added_to_report_at: expense.added_to_report_at,
-          is_exported: expense.is_exported,
-          exported_at: expense.exported_at,
-          report_id: expense.report_id,
-          recall_status: expense.recall_status,
-          updated_at: new Date().toISOString()
-        });
-        processedList.push(existing);
-      } else {
-        if (expense.added_to_report === undefined) {
-          expense.added_to_report = false;
-          expense.added_to_report_at = null;
-        }
-        if (expense.is_exported === undefined) {
-          expense.is_exported = false;
-          expense.exported_at = null;
-        }
-        if (expense.recall_status === undefined) {
-          expense.recall_status = null;
-        }
-
-        // Resolve project_name if missing
-        if (store.zoho_projects && (!expense.project_name || !expense.project_id)) {
-          if (expense.project_id && !expense.project_name) {
-            const p = store.zoho_projects.find(proj => String(proj.project_id) === String(expense.project_id));
-            if (p) expense.project_name = p.project_name;
-          } else if (!expense.project_id && expense.customer_id) {
-            const p = store.zoho_projects.find(proj => String(proj.customer_id) === String(expense.customer_id));
-            if (p) {
-              expense.project_id = p.project_id;
-              expense.project_name = p.project_name;
-            }
-          }
-        }
-
-        const newExp = {
-          ...expense,
-          created_at: new Date().toISOString(),
-          updated_at: new Date().toISOString()
-        };
-        toInsert.push(newExp);
-        processedList.push(newExp);
-
-        // Keep lookup maps fresh
-        if (newExp.zoho_journal_id) existingByZohoId.set(String(newExp.zoho_journal_id), newExp);
-        if (newExp.id) existingById.set(String(newExp.id), newExp);
-        if (newExp.employee_id && newExp.invoice_number) existingByEmpAndInvoice.set(`${newExp.employee_id}_${newExp.invoice_number}`, newExp);
-      }
-
-      if (expense.employee_id) {
-        affectedEmployeeIds.add(expense.employee_id);
-      }
+      const saved = await this.saveExpense(exp);
+      results.push(saved);
     }
-
-    if (toInsert.length > 0) {
-      store.expenses.unshift(...toInsert);
-    }
-
-    saveLocalData(store);
-
-    if (isLiveSupabase) {
-      const allowedCols = [
-        'id', 'employee_id', 'employee_name', 'expense_date', 'amount',
-        'category_id', 'category_name', 'description', 'project_id',
-        'project_name', 'customer_id', 'customer_name', 'cost_center',
-        'invoice_number', 'receipt_url', 'receipt_file_name',
-        'zoho_journal_id', 'zoho_journal_number', 'sync_status',
-        'sync_error', 'last_synced_at', 'created_by', 'added_to_report',
-        'added_to_report_at', 'is_exported', 'exported_at', 'report_id', 'recall_status',
-        'recall_reason', 'recall_requested_at', 'recall_requested_by',
-        'recall_reviewed_by', 'recall_reviewed_at'
-      ];
-      try {
-        const dbBatch = processedList.map(exp => {
-          const item = {};
-          allowedCols.forEach(col => {
-            if (exp[col] !== undefined) item[col] = exp[col];
-          });
-          return item;
-        });
-        await supabase.from('expenses').upsert(dbBatch);
-      } catch (err) {
-        console.warn('Supabase batch upsert notice:', err.message);
-      }
-    }
-
-    for (const empId of affectedEmployeeIds) {
-      await this.recalculateBalance(empId);
-    }
-
-    return processedList;
+    return results;
   },
 
   isDeletedExpense(id, zohoId) {
@@ -1544,20 +1497,17 @@ const db = {
     if (!Array.isArray(store.deleted_expense_ids)) {
       store.deleted_expense_ids = [];
     }
-    if (!store.deleted_expense_ids.includes(strId)) {
-      store.deleted_expense_ids.push(strId);
-    }
-    if (exp?.id && !store.deleted_expense_ids.includes(String(exp.id))) {
-      store.deleted_expense_ids.push(String(exp.id));
-    }
     if (exp?.zoho_journal_id && !store.deleted_expense_ids.includes(String(exp.zoho_journal_id))) {
       store.deleted_expense_ids.push(String(exp.zoho_journal_id));
     }
 
-    if (isLiveSupabase) {
+    const live = await ensureLiveSupabase();
+    if (live) {
       try {
         await supabase.from('expenses').delete().or(`id.eq.${id},zoho_journal_id.eq.${id}`);
-      } catch {}
+      } catch (err) {
+        console.warn('Supabase deleteExpense notice:', err.message);
+      }
     }
 
     store.expenses = (store.expenses || []).filter(
@@ -1587,7 +1537,8 @@ const db = {
   },
 
   async setZohoAccounts(accounts) {
-    if (isLiveSupabase) {
+    const live = await ensureLiveSupabase();
+    if (live) {
       try {
         const allowed = accounts.map(a => ({
           account_id: String(a.account_id),
@@ -1652,7 +1603,8 @@ const db = {
   },
 
   async setZohoContacts(contacts) {
-    if (isLiveSupabase) {
+    const live = await ensureLiveSupabase();
+    if (live) {
       try {
         await supabase.from('zoho_contacts_cache').upsert(contacts);
       } catch (err) {
@@ -1666,30 +1618,35 @@ const db = {
 
   async addSyncLog(type, status, details = {}, errorMessage = null) {
     const log = {
-      id: 'log-' + Date.now(),
+      id: 'log-' + Date.now() + '-' + Math.random().toString(36).substring(2, 6),
       sync_type: type,
       status,
       details,
       error_message: errorMessage,
       created_at: new Date().toISOString()
     };
-    if (isLiveSupabase) {
-      await supabase.from('sync_logs').insert(log);
+    const live = await ensureLiveSupabase();
+    if (live) {
+      try {
+        await supabase.from('sync_logs').insert(log);
+      } catch {}
     }
     const store = loadLocalData();
+    if (!Array.isArray(store.sync_logs)) store.sync_logs = [];
     store.sync_logs.unshift(log);
-    if (store.sync_logs.length > 50) store.sync_logs = store.sync_logs.slice(0, 50);
+    if (store.sync_logs.length > 100) store.sync_logs = store.sync_logs.slice(0, 100);
     saveLocalData(store);
     return log;
   },
 
   async getSyncLogs() {
-    if (isLiveSupabase) {
-      const { data } = await supabase.from('sync_logs').select('*').order('created_at', { ascending: false }).limit(30);
+    const live = await ensureLiveSupabase();
+    if (live) {
+      const { data } = await supabase.from('sync_logs').select('*').order('created_at', { ascending: false }).limit(50);
       if (data) return data;
     }
     const store = loadLocalData();
-    return store.sync_logs;
+    return store.sync_logs || [];
   }
 };
 

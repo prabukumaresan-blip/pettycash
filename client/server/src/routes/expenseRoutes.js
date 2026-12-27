@@ -6,7 +6,6 @@ const fs = require('fs');
 const { v4: uuidv4 } = require('uuid');
 const { db, supabase, isLiveSupabase } = require('../config/supabase');
 const zohoBooksService = require('../services/zohoBooksService');
-const syncService = require('../services/syncService');
 
 // Setup local uploads storage directory as reliable fallback
 const UPLOAD_DIR = process.env.VERCEL === '1'
@@ -55,7 +54,6 @@ async function uploadReceiptFile(file) {
     }
   }
 
-  // Local storage fallback
   const localPath = path.join(UPLOAD_DIR, fileName);
   fs.writeFileSync(localPath, file.buffer);
   return {
@@ -64,10 +62,7 @@ async function uploadReceiptFile(file) {
   };
 }
 
-let lastZohoSyncTime = 0;
-let isZohoSyncing = false;
-
-// GET all expenses with optional filters
+// GET all expenses with optional filters (pure fast DB read — NEVER auto-pushes or auto-pulls Zoho expenses!)
 router.get('/', async (req, res) => {
   res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate, max-age=0');
   res.setHeader('Pragma', 'no-cache');
@@ -85,49 +80,12 @@ router.get('/', async (req, res) => {
       project_id: req.query.project_id,
       start_date: req.query.start_date,
       end_date: req.query.end_date,
-      search: req.query.search
+      search: req.query.search,
+      added_to_report: req.query.added_to_report,
+      is_exported: req.query.is_exported
     };
 
-    let expenses = await db.getExpenses(filters);
-
-    const now = Date.now();
-    // Explicit manual refresh: bounded with 2.5s safety race so it never blocks or hangs
-    if (req.query.refresh === 'true' && !isZohoSyncing) {
-      isZohoSyncing = true;
-      try {
-        await Promise.race([
-          zohoBooksService.syncExpensesFromZoho(),
-          new Promise((_, reject) => setTimeout(() => reject(new Error('Sync timeout')), 2500))
-        ]);
-        lastZohoSyncTime = Date.now();
-        expenses = await db.getExpenses(filters);
-      } catch (zErr) {
-        console.warn('Real-time expenses sync notice:', zErr.message);
-      } finally {
-        isZohoSyncing = false;
-      }
-    } else if (((now - lastZohoSyncTime > 180000) || expenses.length === 0) && !isZohoSyncing) {
-      // Non-blocking background sync: serve current cached expenses immediately in milliseconds
-      isZohoSyncing = true;
-      lastZohoSyncTime = now;
-      setImmediate(async () => {
-        try {
-          await zohoBooksService.syncExpensesFromZoho();
-        } catch (zErr) {
-          console.warn('Background expenses sync notice:', zErr.message);
-        } finally {
-          isZohoSyncing = false;
-        }
-      });
-    }
-
-    // Automatically trigger async background sync if any expenses are pending/failed
-    if (expenses.some(e => e.sync_status === 'pending' || e.sync_status === 'failed')) {
-      setImmediate(() => {
-        syncService.syncPendingExpenses().catch(() => {});
-      });
-    }
-
+    const expenses = await db.getExpenses(filters);
     res.json({ success: true, expenses });
   } catch (err) {
     res.status(500).json({ success: false, error: err.message });
@@ -154,7 +112,7 @@ router.get('/:id', async (req, res) => {
 router.post('/upload-receipt', upload.single('receipt'), async (req, res) => {
   try {
     if (!req.file) {
-      return res.status(400).json({ success: false, error: 'No image file uploaded' });
+      return res.status(400).json({ success: false, error: 'No image or PDF file uploaded' });
     }
     const uploaded = await uploadReceiptFile(req.file);
     res.json({ success: true, ...uploaded });
@@ -163,7 +121,8 @@ router.post('/upload-receipt', upload.single('receipt'), async (req, res) => {
   }
 });
 
-// POST Create new expense and auto-sync to Zoho Books Journal Entry
+// POST Create new expense as LOCAL DRAFT ONLY.
+// Export-Gated Sync Rule: NEVER pushes to Zoho Books on creation. Syncs ONLY at export time!
 router.post('/', upload.single('receipt'), async (req, res) => {
   try {
     const {
@@ -184,25 +143,17 @@ router.post('/', upload.single('receipt'), async (req, res) => {
       employee_id = req.user.id;
     }
 
-    if (!employee_id || !amount || !description) {
+    const parsedAmount = parseFloat(amount);
+    if (!employee_id || isNaN(parsedAmount) || parsedAmount <= 0 || !description || !description.trim()) {
       return res.status(400).json({
         success: false,
-        error: 'Employee, amount, and description are required'
+        error: 'Employee, valid amount (> 0), and description are required'
       });
     }
 
-    let employee = await db.getEmployeeById(employee_id);
+    const employee = await db.getEmployeeById(employee_id);
     if (!employee) {
       return res.status(404).json({ success: false, error: 'Employee not found' });
-    }
-
-    // Auto-normalize Shaibani petty cash account if unset or set to obsolete ID
-    if (employee.email === 'shaibani@company.com' || (employee.name && employee.name.toLowerCase().includes('shaibani'))) {
-      if (!employee.petty_cash_account_id || employee.petty_cash_account_id === '3095712000009241002') {
-        employee.petty_cash_account_id = '3095712000008522002';
-        employee.petty_cash_account_name = 'Ibrahim AL Shaibani';
-        await db.saveEmployee(employee);
-      }
     }
 
     let receiptUrl = req.body.receipt_url || null;
@@ -221,12 +172,12 @@ router.post('/', upload.single('receipt'), async (req, res) => {
       employee_id,
       employee_name: employee.name,
       expense_date,
-      amount: parseFloat(amount),
+      amount: parsedAmount,
       category_id: category_id || '3095712000000000460',
       category_name: category_name || 'Other Expenses',
       paid_through_account_id: employee.petty_cash_account_id || null,
       paid_through_account_name: employee.petty_cash_account_name || `Petty Cash - ${employee.name}`,
-      description,
+      description: description.trim(),
       project_id: project_id || null,
       project_name: project_name || null,
       customer_id: customer_id || null,
@@ -237,68 +188,37 @@ router.post('/', upload.single('receipt'), async (req, res) => {
       receipt_file_name: receiptFileName,
       zoho_journal_id: null,
       zoho_journal_number: null,
-      sync_status: 'pending',
+      sync_status: 'pending', // Local draft — NOT synced to Zoho Books until exported!
       sync_error: null,
       last_synced_at: null,
       added_to_report: isAddedToReport,
       added_to_report_at: isAddedToReport ? new Date().toISOString() : null,
-      created_by: employee.name
+      is_exported: false,
+      exported_at: null,
+      report_id: null,
+      recall_status: null,
+      created_by: req.user?.name || employee.name
     };
 
-    // 1. Save locally first to guarantee zero data loss
-    let savedExpense = await db.saveExpense(newExpense);
-
-    // 2. Update employee balance immediately
-    try {
-      const currentBal = parseFloat(employee.current_balance || 0);
-      const newBal = currentBal - parseFloat(amount);
-      await db.updateEmployeeBalance(employee_id, newBal);
-    } catch (balErr) {
-      console.warn('Balance deduction notice:', balErr.message);
-    }
-
-    // 3. Attempt immediate Zoho Books Expense creation with a 12-second safety race
-    try {
-      const syncPromise = zohoBooksService.createExpenseJournal(newExpense, employee);
-      const timeoutPromise = new Promise((_, reject) =>
-        setTimeout(() => reject(new Error('Zoho API response deferred to background')), 12000)
-      );
-
-      const journalRes = await Promise.race([syncPromise, timeoutPromise]);
-      savedExpense.zoho_journal_id = journalRes.zoho_journal_id;
-      savedExpense.zoho_journal_number = journalRes.zoho_journal_number;
-      savedExpense.sync_status = 'synced';
-      savedExpense.last_synced_at = new Date().toISOString();
-      savedExpense.sync_error = null;
-      savedExpense = await db.saveExpense(savedExpense);
-    } catch (zErr) {
-      console.warn('⚠️ Zoho Expense creation deferred to background sync:', zErr.message);
-      savedExpense.sync_status = 'pending';
-      savedExpense.sync_error = zErr.message;
-      savedExpense = await db.saveExpense(savedExpense);
-
-      // Trigger background sync worker asynchronously
-      setTimeout(() => {
-        syncService.syncPendingExpenses().catch((retryErr) => {
-          console.warn('Background sync notice:', retryErr.message);
-        });
-      }, 1000);
-    }
-
+    // Save locally only — zero Zoho Books API calls!
+    const savedExpense = await db.saveExpense(newExpense);
     const updatedEmployee = await db.getEmployeeById(employee_id);
 
     return res.status(201).json({
       success: true,
       expense: savedExpense,
-      employee_balance: updatedEmployee ? updatedEmployee.current_balance : (parseFloat(employee.current_balance || 0) - parseFloat(amount)),
-      synced: savedExpense.sync_status === 'synced'
+      employee_balance: updatedEmployee ? updatedEmployee.available_balance : null,
+      zoho_balance: updatedEmployee ? updatedEmployee.zoho_balance : null,
+      pending_export_total: updatedEmployee ? updatedEmployee.pending_export_total : null,
+      synced: false,
+      message: 'Expense saved as local draft. It will sync to Zoho Books when exported.'
     });
   } catch (err) {
     res.status(500).json({ success: false, error: err.message });
   }
 });
 
-// PUT Update expense
+// PUT Update expense (LOCAL ONLY — NEVER pushes to Zoho Books until exported!)
 router.put('/:id', upload.single('receipt'), async (req, res) => {
   try {
     const existing = await db.getExpenseById(req.params.id);
@@ -310,21 +230,37 @@ router.put('/:id', upload.single('receipt'), async (req, res) => {
       return res.status(403).json({ success: false, error: 'Access denied: You can only modify your own expenses' });
     }
 
-    if (existing.is_exported && (!req.user || req.user.role !== 'admin')) {
-      return res.status(403).json({ success: false, error: 'Access denied: This expense has been exported in an official report. Only an Administrator can edit it.' });
+    if (existing.is_exported) {
+      return res.status(403).json({
+        success: false,
+        error: 'This expense is locked in an exported statement. Recall / unlock it first before editing.'
+      });
     }
 
-    const employee = await db.getEmployeeById(existing.employee_id);
-    const updates = { ...existing, ...req.body };
+    const updates = { ...existing };
+    const editableFields = [
+      'expense_date', 'category_id', 'category_name', 'description',
+      'project_id', 'project_name', 'customer_id', 'customer_name',
+      'invoice_number', 'cost_center', 'receipt_url', 'receipt_file_name'
+    ];
+    editableFields.forEach(field => {
+      if (req.body[field] !== undefined) {
+        updates[field] = req.body[field] === '' ? null : req.body[field];
+      }
+    });
+
+    if (req.body.amount !== undefined) {
+      const parsedAmount = parseFloat(req.body.amount);
+      if (isNaN(parsedAmount) || parsedAmount <= 0) {
+        return res.status(400).json({ success: false, error: 'Amount must be greater than 0' });
+      }
+      updates.amount = parsedAmount;
+    }
 
     if (req.file) {
       const uploadRes = await uploadReceiptFile(req.file);
       updates.receipt_url = uploadRes.url;
       updates.receipt_file_name = uploadRes.fileName;
-    }
-
-    if (updates.amount) {
-      updates.amount = parseFloat(updates.amount);
     }
 
     if (req.body.added_to_report !== undefined) {
@@ -336,28 +272,9 @@ router.put('/:id', upload.single('receipt'), async (req, res) => {
       }
     }
 
-    // Update in Zoho Books if previously synced or retry
-    if (employee && employee.petty_cash_account_id) {
-      try {
-        const jRes = await zohoBooksService.updateExpenseJournal(updates, employee);
-        updates.zoho_journal_id = jRes.zoho_journal_id;
-        updates.zoho_journal_number = jRes.zoho_journal_number;
-        updates.sync_status = 'synced';
-        updates.sync_error = null;
-        updates.last_synced_at = new Date().toISOString();
-
-        // Update live balance
-        try {
-          const liveBal = await zohoBooksService.getPettyCashBalance(employee.petty_cash_account_id);
-          if (typeof liveBal === 'number') {
-            await db.updateEmployeeBalance(existing.employee_id, liveBal);
-          }
-        } catch {}
-      } catch (zErr) {
-        updates.sync_status = 'failed';
-        updates.sync_error = zErr.message;
-      }
-    }
+    // Mark as needing sync on next export (if it already had a zoho_journal_id from recall, export will PUT to Zoho!)
+    updates.sync_status = 'pending';
+    updates.sync_error = null;
 
     const saved = await db.saveExpense(updates);
     const updatedEmployee = await db.getEmployeeById(existing.employee_id);
@@ -365,111 +282,86 @@ router.put('/:id', upload.single('receipt'), async (req, res) => {
     res.json({
       success: true,
       expense: saved,
-      employee_balance: updatedEmployee.current_balance
+      employee_balance: updatedEmployee ? updatedEmployee.available_balance : null,
+      zoho_balance: updatedEmployee ? updatedEmployee.zoho_balance : null,
+      pending_export_total: updatedEmployee ? updatedEmployee.pending_export_total : null,
+      message: saved.zoho_journal_id
+        ? 'Expense updated locally. Changes will update Zoho Books when re-exported.'
+        : 'Draft expense updated locally.'
     });
   } catch (err) {
     res.status(500).json({ success: false, error: err.message });
   }
 });
 
-// DELETE Expense (and remove Zoho expense entry)
+// DELETE Expense
+// - Draft (no zoho_journal_id): pure local delete, ZERO Zoho Books API calls!
+// - Exported: locked (403) until recalled by Admin.
+// - Recalled previously-synced (has zoho_journal_id, is_exported=false): deletes in Zoho Books and locally.
 router.delete('/:id', async (req, res) => {
   try {
     const passedId = req.params.id;
-    let zohoId = req.query.zoho_journal_id || req.body?.zoho_journal_id || null;
+    const expense = await db.getExpenseById(passedId);
 
-    let expense = await db.getExpenseById(passedId);
-    if (!expense && zohoId) {
-      expense = await db.getExpenseById(zohoId);
+    if (!expense) {
+      return res.status(404).json({ success: false, error: 'Expense not found' });
     }
 
-    // AUDIT COMPLIANCE RULE:
-    // After export, the expense log CANNOT be deleted from the petty cash app.
-    // It can ONLY be deleted directly in Zoho Books!
-    if ((expense && expense.is_exported) || req.query.is_exported === 'true' || req.body?.is_exported === true) {
+    if (expense.is_exported) {
       return res.status(403).json({
         success: false,
-        error: 'Exported expense logs are locked in official reports and cannot be deleted from the petty cash app. To delete this expense, please delete it directly in Zoho Books.'
+        error: 'Exported expense logs are locked in official reports and cannot be deleted. Recall the expense first (Admin) or delete it in Zoho Books.'
       });
     }
 
-    // Employees can delete their own expenses (if unexported), and Admin can delete unexported expenses.
-    if (req.user && req.user.role === 'employee' && expense && expense.employee_id !== req.user.id) {
+    if (req.user && req.user.role === 'employee' && expense.employee_id !== req.user.id) {
       return res.status(403).json({ success: false, error: 'Access denied: You can only delete your own expenses' });
     }
 
-    // Identify Zoho Expense ID
-    if (!zohoId && expense?.zoho_journal_id) {
-      zohoId = expense.zoho_journal_id;
-    }
-    if (!zohoId && (passedId.startsWith('30957') || /^\d{15,20}$/.test(passedId))) {
-      zohoId = passedId;
-    }
+    const zohoId = expense.zoho_journal_id || null;
 
-    // If still no Zoho ID, search Zoho Books by reference number or invoice number
-    if (!zohoId && passedId) {
-      try {
-        const refSearch = passedId.startsWith('PCA-') ? passedId : `PCA-${passedId}`;
-        const searchRes = await zohoBooksService.makeApiRequest('/expenses', 'GET', null, {
-          reference_number: refSearch
-        });
-        if (searchRes && Array.isArray(searchRes.expenses) && searchRes.expenses.length > 0) {
-          zohoId = searchRes.expenses[0].expense_id;
-        }
-      } catch (sErr) {
-        console.warn('⚠️ Could not lookup expense in Zoho Books by ref:', sErr.message);
-      }
-    }
-
-    // Delete in Zoho Books first if synced
+    // Only call Zoho Books DELETE if this expense was previously synced to Zoho (e.g. recalled or legacy synced)
     if (zohoId) {
       try {
-        console.log(`🗑️ Deleting expense ${zohoId} from Zoho Books...`);
         await zohoBooksService.deleteExpenseJournal(zohoId);
       } catch (zErr) {
         const errMsg = (zErr.message || '').toLowerCase();
-        // If not found in Zoho, it's already deleted in Zoho so proceed
         if (!errMsg.includes('does not exist') && !errMsg.includes('not found') && !errMsg.includes('404') && !errMsg.includes('1002')) {
-          console.error('❌ Failed to delete expense in Zoho Books:', zErr.message);
           return res.status(400).json({
             success: false,
-            error: `Failed to delete expense in Zoho Books: ${zErr.message}`
+            error: `Could not delete previously synced expense in Zoho Books: ${zErr.message}`
           });
         }
       }
     }
 
-    // Delete locally and record in deleted_expense_ids
-    await db.deleteExpense(passedId);
-    if (zohoId && String(zohoId) !== String(passedId)) {
-      await db.deleteExpense(zohoId);
-    }
-    if (expense?.id && String(expense.id) !== String(passedId)) {
-      await db.deleteExpense(expense.id);
-    }
+    await db.deleteExpense(expense.id);
 
-    // Restore employee petty cash balance
-    const empId = expense?.employee_id || (req.user?.role === 'employee' ? req.user.id : null);
-    let updatedEmployee = null;
-    if (empId) {
-      const employee = await db.getEmployeeById(empId);
-      if (employee && employee.petty_cash_account_id) {
+    // If it was in Zoho, refresh live Zoho balance; otherwise db.deleteExpense already recomputed available_balance
+    if (zohoId && expense.employee_id) {
+      const emp = await db.getEmployeeById(expense.employee_id);
+      if (emp && emp.petty_cash_account_id) {
         try {
-          const liveBal = await zohoBooksService.getPettyCashBalance(employee.petty_cash_account_id, true);
+          const liveBal = await zohoBooksService.getPettyCashBalance(emp.petty_cash_account_id, true);
           if (typeof liveBal === 'number') {
-            await db.updateEmployeeBalance(employee.id, liveBal);
+            await db.updateEmployeeZohoBalance(emp.id, liveBal);
           }
         } catch {}
       }
-      updatedEmployee = await db.getEmployeeById(empId);
     }
+
+    const updatedEmployee = expense.employee_id ? await db.getEmployeeById(expense.employee_id) : null;
 
     res.json({
       success: true,
-      message: 'Expense deleted in Zoho Books and cash balance restored',
-      deleted_id: passedId,
+      message: zohoId
+        ? 'Previously synced expense removed from Zoho Books and local records.'
+        : 'Local draft expense deleted.',
+      deleted_id: expense.id,
       zoho_journal_id: zohoId,
-      employee_balance: updatedEmployee ? updatedEmployee.current_balance : null
+      employee_balance: updatedEmployee ? updatedEmployee.available_balance : null,
+      zoho_balance: updatedEmployee ? updatedEmployee.zoho_balance : null,
+      pending_export_total: updatedEmployee ? updatedEmployee.pending_export_total : null
     });
   } catch (err) {
     console.error('DELETE /api/expenses/:id error:', err);
@@ -477,43 +369,15 @@ router.delete('/:id', async (req, res) => {
   }
 });
 
-// POST Retry Zoho sync for an expense
+// Disabled single-expense pre-export sync endpoint — enforce strict Export-Gated Sync policy!
 router.post('/:id/retry-sync', async (req, res) => {
-  try {
-    const expense = await db.getExpenseById(req.params.id);
-    if (!expense) {
-      return res.status(404).json({ success: false, error: 'Expense not found' });
-    }
-
-    const employee = await db.getEmployeeById(expense.employee_id);
-    if (!employee) {
-      return res.status(404).json({ success: false, error: 'Employee not found' });
-    }
-
-    const journalRes = await zohoBooksService.createExpenseJournal(expense, employee);
-    expense.zoho_journal_id = journalRes.zoho_journal_id;
-    expense.zoho_journal_number = journalRes.zoho_journal_number;
-    expense.sync_status = 'synced';
-    expense.sync_error = null;
-    expense.last_synced_at = new Date().toISOString();
-
-    if (employee.petty_cash_account_id) {
-      try {
-        const liveBal = await zohoBooksService.getPettyCashBalance(employee.petty_cash_account_id);
-        if (typeof liveBal === 'number') {
-          await db.updateEmployeeBalance(employee.id, liveBal);
-        }
-      } catch {}
-    }
-
-    const saved = await db.saveExpense(expense);
-    res.json({ success: true, expense: saved, message: 'Expense synced with Zoho Books' });
-  } catch (err) {
-    res.status(500).json({ success: false, error: err.message });
-  }
+  return res.status(400).json({
+    success: false,
+    error: 'Direct pre-export sync is disabled. Expenses are synced to Zoho Books strictly at the time of Export.'
+  });
 });
 
-// POST /api/expenses/report-status - Bulk add or remove expenses from report
+// POST /api/expenses/report-status - Bulk stage or unstage expenses for export (LOCAL ONLY)
 router.post('/report-status', async (req, res) => {
   try {
     const { expense_ids, added_to_report } = req.body;
@@ -523,26 +387,23 @@ router.post('/report-status', async (req, res) => {
 
     const isAdded = Boolean(added_to_report);
     const updated = [];
+    const nowIso = new Date().toISOString();
 
     for (const id of expense_ids) {
-      let exp = await db.getExpenseById(id);
-      if (!exp) {
-        const all = await db.getExpenses({});
-        exp = all.find(e => String(e.id) === String(id) || (e.zoho_journal_id && String(e.zoho_journal_id) === String(id)));
+      const exp = await db.getExpenseById(id);
+      if (!exp) continue;
+      if (exp.is_exported) continue; // Cannot unstage already exported expenses
+
+      if (req.user && req.user.role === 'employee' && exp.employee_id !== req.user.id) {
+        const nameMatches = req.user.name && exp.employee_name &&
+          req.user.name.toLowerCase().trim() === exp.employee_name.toLowerCase().trim();
+        if (!nameMatches) continue;
       }
-      if (exp) {
-        if (req.user && req.user.role === 'employee' && exp.employee_id !== req.user.id) {
-          const nameMatches = req.user.name && exp.employee_name && 
-            req.user.name.toLowerCase().trim() === exp.employee_name.toLowerCase().trim();
-          if (!nameMatches) {
-            continue;
-          }
-        }
-        exp.added_to_report = isAdded;
-        exp.added_to_report_at = isAdded ? new Date().toISOString() : null;
-        const saved = await db.saveExpense(exp);
-        updated.push(saved);
-      }
+
+      exp.added_to_report = isAdded;
+      exp.added_to_report_at = isAdded ? nowIso : null;
+      const saved = await db.saveExpense(exp);
+      updated.push(saved);
     }
 
     res.json({
@@ -550,15 +411,15 @@ router.post('/report-status', async (req, res) => {
       updated_count: updated.length,
       expenses: updated,
       message: isAdded
-        ? `Successfully added ${updated.length} expense(s) to the Expense Report`
-        : `Successfully removed ${updated.length} expense(s) from the Expense Report`
+        ? `Staged ${updated.length} expense(s) for export (not yet synced to Zoho Books)`
+        : `Moved ${updated.length} expense(s) back to drafts`
     });
   } catch (err) {
     res.status(500).json({ success: false, error: err.message });
   }
 });
 
-// PATCH /api/expenses/:id/report-status - Single expense report status toggle
+// PATCH /api/expenses/:id/report-status - Single expense stage/unstage toggle
 router.patch('/:id/report-status', async (req, res) => {
   try {
     const exp = await db.getExpenseById(req.params.id);
@@ -566,22 +427,16 @@ router.patch('/:id/report-status', async (req, res) => {
       return res.status(404).json({ success: false, error: 'Expense not found' });
     }
     if (req.user && req.user.role === 'employee' && exp.employee_id !== req.user.id) {
-      const nameMatches = req.user.name && exp.employee_name && 
-        req.user.name.toLowerCase().trim() === exp.employee_name.toLowerCase().trim();
-      if (!nameMatches) {
-        return res.status(403).json({ success: false, error: 'Access denied' });
-      }
+      return res.status(403).json({ success: false, error: 'Access denied' });
     }
-
-    const isAdded = req.body.added_to_report !== undefined ? Boolean(req.body.added_to_report) : !exp.added_to_report;
-
-    if (exp.is_exported && !isAdded && (!req.user || req.user.role !== 'admin')) {
+    if (exp.is_exported) {
       return res.status(403).json({
         success: false,
-        error: 'Access denied: This expense has been exported in an official report. Only an Administrator can remove it from reports.'
+        error: 'This expense is already exported and locked.'
       });
     }
 
+    const isAdded = req.body.added_to_report !== undefined ? Boolean(req.body.added_to_report) : !exp.added_to_report;
     exp.added_to_report = isAdded;
     exp.added_to_report_at = isAdded ? new Date().toISOString() : null;
     const saved = await db.saveExpense(exp);
@@ -589,14 +444,14 @@ router.patch('/:id/report-status', async (req, res) => {
     res.json({
       success: true,
       expense: saved,
-      message: isAdded ? 'Expense added to report' : 'Expense removed from report'
+      message: isAdded ? 'Expense staged for export' : 'Expense returned to drafts'
     });
   } catch (err) {
     res.status(500).json({ success: false, error: err.message });
   }
 });
 
-// POST /api/expenses/:id/request-recall - Request to call back an exported expense
+// POST /api/expenses/:id/request-recall - Request or directly unlock an exported expense
 router.post('/:id/request-recall', async (req, res) => {
   try {
     const exp = await db.getExpenseById(req.params.id);
@@ -609,25 +464,25 @@ router.post('/:id/request-recall', async (req, res) => {
 
     const isAdmin = req.user && req.user.role === 'admin';
 
-    // If Admin requests call back, directly unlock it immediately!
     if (isAdmin) {
       exp.is_exported = false;
       exp.exported_at = null;
+      exp.added_to_report = false;
+      exp.added_to_report_at = null;
       exp.recall_status = 'approved';
-      exp.recall_reason = req.body.reason || 'Admin direct call back';
+      exp.recall_reason = req.body.reason || 'Admin direct recall';
       exp.recall_reviewed_by = req.user.name || 'Admin';
       exp.recall_reviewed_at = new Date().toISOString();
       const saved = await db.saveExpense(exp);
       return res.json({
         success: true,
-        message: 'Expense called back and unlocked from exported report by Administrator.',
+        message: 'Expense unlocked by Administrator. Edit locally and re-export to update Zoho Books.',
         expense: saved
       });
     }
 
-    // If Employee requests, verify ownership and set pending admin approval
     if (req.user && req.user.role === 'employee' && exp.employee_id !== req.user.id) {
-      return res.status(403).json({ success: false, error: 'Access denied: You can only call back your own expenses' });
+      return res.status(403).json({ success: false, error: 'Access denied: You can only recall your own expenses' });
     }
 
     exp.recall_status = 'pending';
@@ -638,7 +493,7 @@ router.post('/:id/request-recall', async (req, res) => {
 
     res.json({
       success: true,
-      message: 'Call back request submitted. Waiting for Administrator approval.',
+      message: 'Recall request submitted. Waiting for Administrator approval.',
       expense: saved
     });
   } catch (err) {
@@ -646,13 +501,13 @@ router.post('/:id/request-recall', async (req, res) => {
   }
 });
 
-// POST /api/expenses/:id/approve-recall - Admin approves call back and unlocks expense
+// POST /api/expenses/:id/approve-recall - Admin approves recall and unlocks expense
 router.post('/:id/approve-recall', async (req, res) => {
   try {
     if (!req.user || req.user.role !== 'admin') {
       return res.status(403).json({
         success: false,
-        error: 'Administrator permissions required to approve expense call back.'
+        error: 'Administrator permissions required to approve expense recall.'
       });
     }
 
@@ -663,6 +518,8 @@ router.post('/:id/approve-recall', async (req, res) => {
 
     exp.is_exported = false;
     exp.exported_at = null;
+    exp.added_to_report = false;
+    exp.added_to_report_at = null;
     exp.recall_status = 'approved';
     exp.recall_reviewed_by = req.user.name || 'Admin';
     exp.recall_reviewed_at = new Date().toISOString();
@@ -670,7 +527,7 @@ router.post('/:id/approve-recall', async (req, res) => {
 
     res.json({
       success: true,
-      message: 'Call back approved. Expense is now unlocked from the exported report and can be edited or deleted.',
+      message: 'Recall approved. Expense unlocked for local editing (re-export to update Zoho Books).',
       expense: saved
     });
   } catch (err) {
@@ -678,13 +535,13 @@ router.post('/:id/approve-recall', async (req, res) => {
   }
 });
 
-// POST /api/expenses/:id/reject-recall - Admin rejects call back request
+// POST /api/expenses/:id/reject-recall - Admin rejects recall request
 router.post('/:id/reject-recall', async (req, res) => {
   try {
     if (!req.user || req.user.role !== 'admin') {
       return res.status(403).json({
         success: false,
-        error: 'Administrator permissions required to reject expense call back.'
+        error: 'Administrator permissions required to reject expense recall.'
       });
     }
 
@@ -700,7 +557,7 @@ router.post('/:id/reject-recall', async (req, res) => {
 
     res.json({
       success: true,
-      message: 'Call back request rejected. Expense remains locked.',
+      message: 'Recall request rejected. Expense remains locked.',
       expense: saved
     });
   } catch (err) {
@@ -708,7 +565,7 @@ router.post('/:id/reject-recall', async (req, res) => {
   }
 });
 
-// POST /api/expenses/bulk-recall - Bulk request or approve call back
+// POST /api/expenses/bulk-recall
 router.post('/bulk-recall', async (req, res) => {
   try {
     const { expense_ids, action, reason } = req.body;
@@ -728,9 +585,11 @@ router.post('/bulk-recall', async (req, res) => {
       const exp = await db.getExpenseById(id);
       if (!exp) continue;
 
-      if (action === 'approve') {
+      if (action === 'approve' || (action !== 'reject' && isAdmin)) {
         exp.is_exported = false;
         exp.exported_at = null;
+        exp.added_to_report = false;
+        exp.added_to_report_at = null;
         exp.recall_status = 'approved';
         exp.recall_reviewed_by = req.user?.name || 'Admin';
         exp.recall_reviewed_at = now;
@@ -739,20 +598,11 @@ router.post('/bulk-recall', async (req, res) => {
         exp.recall_reviewed_by = req.user?.name || 'Admin';
         exp.recall_reviewed_at = now;
       } else {
-        // Request action
-        if (isAdmin) {
-          exp.is_exported = false;
-          exp.exported_at = null;
-          exp.recall_status = 'approved';
-          exp.recall_reviewed_by = req.user?.name || 'Admin';
-          exp.recall_reviewed_at = now;
-        } else {
-          if (exp.employee_id !== req.user?.id) continue;
-          exp.recall_status = 'pending';
-          exp.recall_reason = reason || '';
-          exp.recall_requested_at = now;
-          exp.recall_requested_by = req.user?.name || 'Employee';
-        }
+        if (exp.employee_id !== req.user?.id) continue;
+        exp.recall_status = 'pending';
+        exp.recall_reason = reason || '';
+        exp.recall_requested_at = now;
+        exp.recall_requested_by = req.user?.name || 'Employee';
       }
 
       const saved = await db.saveExpense(exp);
@@ -763,7 +613,7 @@ router.post('/bulk-recall', async (req, res) => {
       success: true,
       updated_count: updated.length,
       expenses: updated,
-      message: `Processed call back for ${updated.length} expense(s)`
+      message: `Processed recall for ${updated.length} expense(s)`
     });
   } catch (err) {
     res.status(500).json({ success: false, error: err.message });

@@ -1,4 +1,4 @@
-// Centralized API client with employee auth and offline queuing support
+// Centralized API client — Export-Gated Zoho Books Synchronization Architecture
 
 const BASE_URL = '/api';
 
@@ -31,7 +31,6 @@ async function fetchWithAuth(url, options = {}) {
     ...(options.headers || {})
   };
 
-  // Add cache-busting timestamp parameter to GET requests to guarantee fresh server data
   let fetchUrl = url;
   if (!options.method || options.method.toUpperCase() === 'GET') {
     const separator = fetchUrl.includes('?') ? '&' : '?';
@@ -60,6 +59,29 @@ async function safeJson(res) {
   }
 }
 
+function triggerBlobDownload(blob, filename) {
+  const blobUrl = window.URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.style.display = 'none';
+  a.href = blobUrl;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  setTimeout(() => {
+    document.body.removeChild(a);
+    window.URL.revokeObjectURL(blobUrl);
+  }, 2000);
+}
+
+// One-time cleanup of legacy localStorage state workarounds from pre-redesign versions
+function purgeLegacySyncCaches() {
+  if (typeof window === 'undefined') return;
+  try {
+    localStorage.removeItem('exported_expense_ids');
+    localStorage.removeItem('recently_deleted_expenses');
+  } catch {}
+}
+
 export const api = {
   // Authentication
   getStoredUser() {
@@ -67,9 +89,11 @@ export const api = {
   },
 
   async login(identifier, password) {
-    // Purge any stale user session & cached expenses before logging in
-    localStorage.removeItem('petty_cash_user');
-    localStorage.removeItem('cached_expenses');
+    purgeLegacySyncCaches();
+    try {
+      localStorage.removeItem('petty_cash_user');
+      localStorage.removeItem('cached_expenses');
+    } catch {}
 
     const res = await fetch(`${BASE_URL}/auth/login`, {
       method: 'POST',
@@ -89,6 +113,7 @@ export const api = {
   },
 
   async getMe() {
+    purgeLegacySyncCaches();
     try {
       const res = await fetchWithAuth(`${BASE_URL}/auth/me`);
       const data = await safeJson(res);
@@ -105,7 +130,6 @@ export const api = {
   },
 
   async logout() {
-    // Purge session synchronously and immediately
     try {
       const user = getStoredUser();
       if (user && user.id) {
@@ -113,6 +137,7 @@ export const api = {
       }
       localStorage.removeItem('petty_cash_user');
       localStorage.removeItem('cached_expenses');
+      purgeLegacySyncCaches();
       const keys = Object.keys(localStorage);
       for (const k of keys) {
         if (k.startsWith('cached_expenses_')) {
@@ -128,11 +153,6 @@ export const api = {
     return { success: true };
   },
 
-  async getDemoAccounts() {
-    return { success: true, accounts: [] };
-  },
-
-  // Check health
   async checkHealth() {
     try {
       const res = await fetch(`${BASE_URL}/health`);
@@ -143,13 +163,15 @@ export const api = {
   },
 
   // Employees
-  async getEmployees() {
-    const res = await fetchWithAuth(`${BASE_URL}/employees`);
+  async getEmployees(forceRefresh = false) {
+    const url = forceRefresh ? `${BASE_URL}/employees?refresh=true` : `${BASE_URL}/employees`;
+    const res = await fetchWithAuth(url);
     return await safeJson(res);
   },
 
-  async getEmployee(id) {
-    const res = await fetchWithAuth(`${BASE_URL}/employees/${id}`);
+  async getEmployee(id, forceRefresh = false) {
+    const url = forceRefresh ? `${BASE_URL}/employees/${id}?refresh=true` : `${BASE_URL}/employees/${id}`;
+    const res = await fetchWithAuth(url);
     return await safeJson(res);
   },
 
@@ -187,131 +209,7 @@ export const api = {
     return await safeJson(res);
   },
 
-  getDeletedIds() {
-    if (typeof window === 'undefined') return new Set();
-    try {
-      const raw = localStorage.getItem('recently_deleted_expenses');
-      if (!raw) return new Set();
-      const parsed = JSON.parse(raw);
-      // Legacy array format has no timestamps and was easily corrupted by the old auto-purge bug;
-      // purge legacy array so it doesn't hide legitimate active expenses!
-      if (Array.isArray(parsed)) {
-        localStorage.removeItem('recently_deleted_expenses');
-        return new Set();
-      }
-      if (typeof parsed === 'object' && parsed !== null) {
-        const now = Date.now();
-        const validIds = new Set();
-        const validEntries = {};
-        for (const [id, timestamp] of Object.entries(parsed)) {
-          // Keep deleted ID for only 2 minutes (120,000ms) for optimistic UI hiding
-          if (now - Number(timestamp) < 120000) {
-            validIds.add(String(id));
-            validEntries[id] = timestamp;
-          }
-        }
-        localStorage.setItem('recently_deleted_expenses', JSON.stringify(validEntries));
-        return validIds;
-      }
-      return new Set();
-    } catch {
-      return new Set();
-    }
-  },
-
-  addDeletedId(id) {
-    if (typeof window === 'undefined' || !id) return;
-    try {
-      const raw = localStorage.getItem('recently_deleted_expenses');
-      let entries = {};
-      if (raw) {
-        try {
-          const parsed = JSON.parse(raw);
-          if (typeof parsed === 'object' && !Array.isArray(parsed) && parsed !== null) {
-            entries = parsed;
-          }
-        } catch {}
-      }
-      entries[String(id)] = Date.now();
-      localStorage.setItem('recently_deleted_expenses', JSON.stringify(entries));
-    } catch {}
-  },
-
-  removeDeletedId(id) {
-    if (typeof window === 'undefined' || !id) return;
-    try {
-      const raw = localStorage.getItem('recently_deleted_expenses');
-      if (!raw) return;
-      const parsed = JSON.parse(raw);
-      if (typeof parsed === 'object' && !Array.isArray(parsed) && parsed !== null) {
-        delete parsed[String(id)];
-        localStorage.setItem('recently_deleted_expenses', JSON.stringify(parsed));
-      }
-    } catch {}
-  },
-
-  getExportedIds() {
-    if (typeof window === 'undefined') return new Set();
-    try {
-      const raw = localStorage.getItem('exported_expense_ids');
-      return new Set(raw ? JSON.parse(raw) : []);
-    } catch {
-      return new Set();
-    }
-  },
-
-  addExportedIds(items = []) {
-    if (typeof window === 'undefined' || !items || items.length === 0) return;
-    try {
-      const current = this.getExportedIds();
-      items.forEach(item => {
-        if (typeof item === 'object' && item !== null) {
-          if (item.id) current.add(String(item.id));
-          if (item.zoho_journal_id) current.add(String(item.zoho_journal_id));
-        } else if (item) {
-          current.add(String(item));
-        }
-      });
-      localStorage.setItem('exported_expense_ids', JSON.stringify(Array.from(current)));
-
-      // Synchronously mark all matching items across all cached_expenses stores
-      try {
-        const keys = Object.keys(localStorage).filter(k => k.startsWith('cached_expenses'));
-        keys.forEach(k => {
-          const list = JSON.parse(localStorage.getItem(k) || '[]');
-          if (Array.isArray(list) && list.length > 0) {
-            let changed = false;
-            const updated = list.map(e => {
-              if (current.has(String(e.id)) || (e.zoho_journal_id && current.has(String(e.zoho_journal_id)))) {
-                changed = true;
-                return {
-                  ...e,
-                  is_exported: true,
-                  added_to_report: true,
-                  exported_at: e.exported_at || new Date().toISOString()
-                };
-              }
-              return e;
-            });
-            if (changed) {
-              localStorage.setItem(k, JSON.stringify(updated));
-            }
-          }
-        });
-      } catch {}
-    } catch {}
-  },
-
-  removeExportedId(id) {
-    if (typeof window === 'undefined' || !id) return;
-    try {
-      const current = this.getExportedIds();
-      current.delete(String(id));
-      localStorage.setItem('exported_expense_ids', JSON.stringify(Array.from(current)));
-    } catch {}
-  },
-
-  // Expenses
+  // Expenses (100% server-authoritative; offline read fallback only when network is unreachable)
   async getExpenses(filters = {}) {
     const params = new URLSearchParams();
     Object.keys(filters).forEach(k => {
@@ -325,201 +223,66 @@ export const api = {
 
     try {
       const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
-      const timeoutId = controller ? setTimeout(() => controller.abort(), 7000) : null;
+      const timeoutId = controller ? setTimeout(() => controller.abort(), 8000) : null;
 
       const res = await fetchWithAuth(`${BASE_URL}/expenses?${params.toString()}`, {
         signal: controller ? controller.signal : undefined
       });
       if (timeoutId) clearTimeout(timeoutId);
 
-      if (!res.ok) throw new Error('Network error');
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const data = await safeJson(res);
-      if (data && data.success && Array.isArray(data.expenses)) {
+      if (data && data.success && Array.isArray(data.expenses) && Object.keys(filters).length === 0) {
         try {
-          const deletedSet = this.getDeletedIds();
-          const exportedSet = this.getExportedIds();
-          const cached = JSON.parse(localStorage.getItem(cacheKey) || '[]');
-          const cachedMap = new Map();
-          cached.forEach(c => {
-            if (c.id) cachedMap.set(String(c.id), c);
-            if (c.zoho_journal_id) cachedMap.set(String(c.zoho_journal_id), c);
-          });
-
-          data.expenses = data.expenses
-            .filter(
-              (e) => !deletedSet.has(String(e.id)) && (!e.zoho_journal_id || !deletedSet.has(String(e.zoho_journal_id)))
-            )
-            .map((e) => {
-              const c = cachedMap.get(String(e.id)) || (e.zoho_journal_id ? cachedMap.get(String(e.zoho_journal_id)) : null);
-              const isExported = Boolean(e.is_exported) ||
-                exportedSet.has(String(e.id)) ||
-                (e.zoho_journal_id && exportedSet.has(String(e.zoho_journal_id))) ||
-                Boolean(c?.is_exported);
-
-              if (isExported) {
-                if (e.id) exportedSet.add(String(e.id));
-                if (e.zoho_journal_id) exportedSet.add(String(e.zoho_journal_id));
-                return {
-                  ...e,
-                  is_exported: true,
-                  exported_at: e.exported_at || c?.exported_at || new Date().toISOString(),
-                  added_to_report: true,
-                  added_to_report_at: e.added_to_report_at || c?.added_to_report_at || new Date().toISOString(),
-                  report_id: e.report_id || c?.report_id || null
-                };
-              }
-
-              const isAdded = Boolean(e.added_to_report) || Boolean(c?.added_to_report);
-              if (isAdded) {
-                return {
-                  ...e,
-                  added_to_report: true,
-                  added_to_report_at: e.added_to_report_at || c?.added_to_report_at || new Date().toISOString()
-                };
-              }
-              return e;
-            });
-
-          try {
-            localStorage.setItem('exported_expense_ids', JSON.stringify(Array.from(exportedSet)));
-          } catch {}
-
-          const serverIds = new Set(data.expenses.map((e) => e.id));
-          const serverZohoIds = new Set(
-            data.expenses.filter((e) => e.zoho_journal_id).map((e) => String(e.zoho_journal_id))
-          );
-          // Preserve any local expense that has not yet reached the server
-          // (either pending sync OR created within the last 24 hours)
-          const now = Date.now();
-          const localOnly = cached.filter((e) => {
-            if (serverIds.has(e.id)) return false;
-            if (e.zoho_journal_id && serverZohoIds.has(String(e.zoho_journal_id))) return false;
-            if (deletedSet.has(String(e.id))) return false;
-            if (e.zoho_journal_id && deletedSet.has(String(e.zoho_journal_id))) return false;
-            const isRecent = e.created_at && (now - new Date(e.created_at).getTime() < 24 * 60 * 60 * 1000);
-            return e.sync_status === 'pending' || isRecent;
-          });
-          const merged = [...localOnly, ...data.expenses];
-          localStorage.setItem(cacheKey, JSON.stringify(merged));
-          data.expenses = merged;
-        } catch (e) {
-          console.warn('Storage quota warning', e);
-        }
+          localStorage.setItem(cacheKey, JSON.stringify(data.expenses));
+        } catch {}
       }
       return data;
     } catch {
-      const cached = localStorage.getItem(cacheKey);
-      const deletedSet = this.getDeletedIds();
-      const exportedSet = this.getExportedIds();
-      const list = cached ? JSON.parse(cached) : [];
+      const cached = typeof window !== 'undefined' ? localStorage.getItem(cacheKey) : null;
       return {
         success: true,
-        expenses: list
-          .filter((e) => !deletedSet.has(String(e.id)) && (!e.zoho_journal_id || !deletedSet.has(String(e.zoho_journal_id))))
-          .map((e) => exportedSet.has(String(e.id)) || (e.zoho_journal_id && exportedSet.has(String(e.zoho_journal_id)))
-            ? { ...e, is_exported: true, added_to_report: true }
-            : e
-          ),
+        expenses: cached ? JSON.parse(cached) : [],
         offline: true
       };
     }
   },
 
+  // Save new expense as LOCAL DRAFT (never touches Zoho Books!)
   async saveExpense(formData) {
-    if (!navigator.onLine) {
+    if (typeof navigator !== 'undefined' && !navigator.onLine) {
       return this.queueOfflineExpense(formData);
     }
 
     try {
-      const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
-      const timeoutId = controller ? setTimeout(() => controller.abort(), 12000) : null;
-
       const res = await fetchWithAuth(`${BASE_URL}/expenses`, {
         method: 'POST',
-        body: formData,
-        signal: controller ? controller.signal : undefined
+        body: formData
       });
-      if (timeoutId) clearTimeout(timeoutId);
-
-      const data = await safeJson(res);
-      if (data && data.success && data.expense) {
-        if (data.expense.id) this.removeDeletedId(data.expense.id);
-        if (data.expense.zoho_journal_id) this.removeDeletedId(data.expense.zoho_journal_id);
-        const user = getStoredUser();
-        const cacheKey = user && user.id ? `cached_expenses_${user.id}` : 'cached_expenses';
-        try {
-          const current = JSON.parse(localStorage.getItem(cacheKey) || '[]');
-          localStorage.setItem(cacheKey, JSON.stringify([data.expense, ...current.filter(e => e.id !== data.expense.id)]));
-        } catch {}
-      }
-      return data;
-    } catch (err) {
-      if (err.name === 'AbortError') {
-        return { success: false, error: 'Request timed out after 12 seconds. Please check network connection and retry.' };
-      }
+      return await safeJson(res);
+    } catch {
       return this.queueOfflineExpense(formData);
     }
   },
 
+  // Update local draft expense (never touches Zoho Books!)
   async updateExpense(id, formData) {
-    try {
-      const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
-      const timeoutId = controller ? setTimeout(() => controller.abort(), 12000) : null;
-
-      const res = await fetchWithAuth(`${BASE_URL}/expenses/${id}`, {
-        method: 'PUT',
-        body: formData,
-        signal: controller ? controller.signal : undefined
-      });
-      if (timeoutId) clearTimeout(timeoutId);
-      return await safeJson(res);
-    } catch (err) {
-      if (err.name === 'AbortError') {
-        return { success: false, error: 'Request timed out after 12 seconds. Please check network connection and retry.' };
-      }
-      throw err;
-    }
-  },
-
-  async deleteExpense(id, zoho_journal_id = null) {
-    this.addDeletedId(id);
-    if (zoho_journal_id) this.addDeletedId(zoho_journal_id);
-
-    // Clean up all localStorage expense caches immediately
-    try {
-      const user = getStoredUser();
-      const keys = ['cached_expenses'];
-      if (user && user.id) keys.push(`cached_expenses_${user.id}`);
-      for (const k of keys) {
-        const cur = JSON.parse(localStorage.getItem(k) || '[]');
-        localStorage.setItem(k, JSON.stringify(cur.filter(e =>
-          String(e.id) !== String(id) &&
-          (!zoho_journal_id || String(e.zoho_journal_id) !== String(zoho_journal_id)) &&
-          (!e.zoho_journal_id || String(e.zoho_journal_id) !== String(id))
-        )));
-      }
-    } catch {}
-
-    const query = zoho_journal_id ? `?zoho_journal_id=${encodeURIComponent(zoho_journal_id)}` : '';
-    const res = await fetchWithAuth(`${BASE_URL}/expenses/${id}${query}`, {
-      method: 'DELETE',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ zoho_journal_id })
-    });
-    const data = await safeJson(res);
-    if (data.deleted_id) this.addDeletedId(data.deleted_id);
-    if (data.zoho_journal_id) this.addDeletedId(data.zoho_journal_id);
-
-    return data;
-  },
-
-  async retryExpenseSync(id) {
-    const res = await fetchWithAuth(`${BASE_URL}/expenses/${id}/retry-sync`, {
-      method: 'POST'
+    const res = await fetchWithAuth(`${BASE_URL}/expenses/${id}`, {
+      method: 'PUT',
+      body: formData
     });
     return await safeJson(res);
   },
 
+  // Delete unexported expense
+  async deleteExpense(id) {
+    const res = await fetchWithAuth(`${BASE_URL}/expenses/${id}`, {
+      method: 'DELETE'
+    });
+    return await safeJson(res);
+  },
+
+  // Stage / unstage expenses for export (LOCAL ONLY)
   async updateExpensesReportStatus(expenseIds, addedToReport) {
     const res = await fetchWithAuth(`${BASE_URL}/expenses/report-status`, {
       method: 'POST',
@@ -538,15 +301,7 @@ export const api = {
     return await safeJson(res);
   },
 
-  async markExpensesAsExported(expenseIds, reportId = null) {
-    const res = await fetchWithAuth(`${BASE_URL}/reports/mark-exported`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ expense_ids: expenseIds, report_id: reportId })
-    });
-    return await safeJson(res);
-  },
-
+  // Recall / unlock exported expenses
   async requestExpenseRecall(id, reason = '') {
     const res = await fetchWithAuth(`${BASE_URL}/expenses/${id}/request-recall`, {
       method: 'POST',
@@ -579,7 +334,7 @@ export const api = {
     return await safeJson(res);
   },
 
-  // Offline Queue handling
+  // Offline Draft Queue (syncs drafts to app server only — NOT to Zoho Books!)
   queueOfflineExpense(formData) {
     const user = getStoredUser();
     const offlineItem = {
@@ -590,6 +345,7 @@ export const api = {
       category_id: formData.get('category_id'),
       category_name: formData.get('category_name'),
       description: formData.get('description'),
+      invoice_number: formData.get('invoice_number') || '',
       project_id: formData.get('project_id'),
       project_name: formData.get('project_name'),
       customer_id: formData.get('customer_id'),
@@ -605,18 +361,23 @@ export const api = {
     return {
       success: true,
       offline: true,
-      message: 'Expense saved offline as draft. Will auto-sync when online.',
+      message: 'Saved offline as local draft. Will upload to your draft ledger when online.',
       expense: offlineItem
     };
   },
 
   getOfflineQueue() {
-    return JSON.parse(localStorage.getItem('offline_expense_queue') || '[]');
+    if (typeof window === 'undefined') return [];
+    try {
+      return JSON.parse(localStorage.getItem('offline_expense_queue') || '[]');
+    } catch {
+      return [];
+    }
   },
 
   async syncOfflineQueue() {
     const queue = this.getOfflineQueue();
-    if (!queue.length) return { synced: 0 };
+    if (!queue.length) return { synced: 0, remaining: 0 };
 
     let synced = 0;
     const remaining = [];
@@ -647,7 +408,7 @@ export const api = {
     return { synced, remaining: remaining.length };
   },
 
-  // Zoho Books Config & Sync
+  // Zoho Books Reference Data & Settings
   async getZohoStatus() {
     const res = await fetchWithAuth(`${BASE_URL}/zoho/status`);
     return await safeJson(res);
@@ -667,8 +428,17 @@ export const api = {
     return await safeJson(res);
   },
 
+  // Refreshes Read-Only Reference Data (Chart of Accounts, Projects, Contacts, Live Zoho Balances)
   async triggerZohoSync() {
     const res = await fetchWithAuth(`${BASE_URL}/zoho/sync`, {
+      method: 'POST'
+    });
+    return await safeJson(res);
+  },
+
+  // Admin-only reconciliation of already-exported expenses against Zoho Books
+  async reconcileExportedExpenses() {
+    const res = await fetchWithAuth(`${BASE_URL}/zoho/reconcile`, {
       method: 'POST'
     });
     return await safeJson(res);
@@ -696,7 +466,7 @@ export const api = {
     return await safeJson(res);
   },
 
-  // Reports
+  // Reports & Export-Gated Zoho Sync
   async getReport(filters = {}) {
     const params = new URLSearchParams();
     Object.keys(filters).forEach(k => {
@@ -708,153 +478,82 @@ export const api = {
     return await safeJson(res);
   },
 
-  getCsvExportUrl(filters = {}) {
-    const user = getStoredUser();
-    const params = new URLSearchParams();
-    if (user && user.id) {
-      params.append('auth_user_id', user.id);
-    }
-    const finalFilters = {
-      mark_exported: 'true',
-      ...filters
-    };
-    Object.keys(finalFilters).forEach(k => {
-      if (finalFilters[k] !== undefined && finalFilters[k] !== null && finalFilters[k] !== '') {
-        params.append(k, finalFilters[k]);
-      }
+  /**
+   * PRIMARY EXPORT GATEWAY:
+   * Syncs selected expenses to Zoho Books and locks them as exported.
+   * Returns exact per-item success/failure details.
+   */
+  async exportAndSyncExpenses(expenseIds, reportId = null) {
+    const res = await fetchWithAuth(`${BASE_URL}/reports/export-and-sync`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        expense_ids: expenseIds,
+        report_id: reportId
+      })
     });
-    return `${BASE_URL}/reports/export/csv?${params.toString()}`;
+    return await safeJson(res);
   },
 
-  getPdfExportUrl(filters = {}) {
-    const user = getStoredUser();
-    const params = new URLSearchParams();
-    if (user && user.id) {
-      params.append('auth_user_id', user.id);
-    }
-    const finalFilters = {
-      mark_exported: 'true',
-      ...filters
-    };
-    Object.keys(finalFilters).forEach(k => {
-      if (finalFilters[k] !== undefined && finalFilters[k] !== null && finalFilters[k] !== '') {
-        params.append(k, finalFilters[k]);
-      }
-    });
-    return `${BASE_URL}/reports/export/pdf?${params.toString()}`;
-  },
-
+  // Download PDF Statement (pass mark_exported: 'false' when already synced via exportAndSyncExpenses or reprinting)
   async downloadPdfReport(filters = {}, targetExpenses = null) {
-    if (targetExpenses && Array.isArray(targetExpenses) && targetExpenses.length > 0) {
-      try {
-        const user = getStoredUser();
-        const payload = {
-          ...filters,
-          auth_user_id: user?.id,
-          mark_exported: 'true',
-          expenses: targetExpenses,
-          expense_ids: targetExpenses.map(e => e.id)
-        };
-        const res = await fetchWithAuth(`${BASE_URL}/reports/export/pdf`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(payload)
-        });
-        if (res.ok) {
-          const blob = await res.blob();
-          const blobUrl = window.URL.createObjectURL(blob);
-          const a = document.createElement('a');
-          a.style.display = 'none';
-          a.href = blobUrl;
-          a.download = `petty_cash_report_${Date.now()}.pdf`;
-          document.body.appendChild(a);
-          a.click();
-          setTimeout(() => {
-            document.body.removeChild(a);
-            window.URL.revokeObjectURL(blobUrl);
-          }, 2000);
-          return true;
-        }
-      } catch (err) {
-        console.warn('POST /reports/export/pdf error, falling back to GET:', err.message);
-      }
+    const user = getStoredUser();
+    const expenseIds = targetExpenses && Array.isArray(targetExpenses)
+      ? targetExpenses.map(e => e.id).filter(Boolean)
+      : (filters.expense_ids ? String(filters.expense_ids).split(',').filter(Boolean) : []);
+
+    const payload = {
+      ...filters,
+      auth_user_id: user?.id,
+      expense_ids: expenseIds.length > 0 ? expenseIds : undefined,
+      mark_exported: filters.mark_exported !== undefined ? filters.mark_exported : 'false'
+    };
+
+    const res = await fetchWithAuth(`${BASE_URL}/reports/export/pdf`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload)
+    });
+
+    if (!res.ok) {
+      const errData = await safeJson(res);
+      throw new Error(errData.error || `Failed to generate PDF (HTTP ${res.status})`);
     }
 
-    const url = this.getPdfExportUrl(filters);
-    const res = await fetchWithAuth(url);
-    if (!res.ok) {
-      const errText = await res.text().catch(() => '');
-      throw new Error(`Failed to download PDF (HTTP ${res.status}): ${errText || res.statusText}`);
-    }
     const blob = await res.blob();
-    const blobUrl = window.URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.style.display = 'none';
-    a.href = blobUrl;
-    a.download = `petty_cash_report_${Date.now()}.pdf`;
-    document.body.appendChild(a);
-    a.click();
-    setTimeout(() => {
-      document.body.removeChild(a);
-      window.URL.revokeObjectURL(blobUrl);
-    }, 2000);
+    const reportTag = filters.report_id || targetExpenses?.[0]?.report_id || `petty_cash_statement_${Date.now()}`;
+    triggerBlobDownload(blob, `${reportTag}.pdf`);
     return true;
   },
 
+  // Download CSV Spreadsheet
   async downloadCsvReport(filters = {}, targetExpenses = null) {
-    if (targetExpenses && Array.isArray(targetExpenses) && targetExpenses.length > 0) {
-      try {
-        const user = getStoredUser();
-        const payload = {
-          ...filters,
-          auth_user_id: user?.id,
-          mark_exported: 'true',
-          expenses: targetExpenses,
-          expense_ids: targetExpenses.map(e => e.id)
-        };
-        const res = await fetchWithAuth(`${BASE_URL}/reports/export/csv`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(payload)
-        });
-        if (res.ok) {
-          const blob = await res.blob();
-          const blobUrl = window.URL.createObjectURL(blob);
-          const a = document.createElement('a');
-          a.style.display = 'none';
-          a.href = blobUrl;
-          a.download = `petty_cash_report_${Date.now()}.csv`;
-          document.body.appendChild(a);
-          a.click();
-          setTimeout(() => {
-            document.body.removeChild(a);
-            window.URL.revokeObjectURL(blobUrl);
-          }, 2000);
-          return true;
-        }
-      } catch (err) {
-        console.warn('POST /reports/export/csv error, falling back to GET:', err.message);
-      }
+    const user = getStoredUser();
+    const expenseIds = targetExpenses && Array.isArray(targetExpenses)
+      ? targetExpenses.map(e => e.id).filter(Boolean)
+      : (filters.expense_ids ? String(filters.expense_ids).split(',').filter(Boolean) : []);
+
+    const payload = {
+      ...filters,
+      auth_user_id: user?.id,
+      expense_ids: expenseIds.length > 0 ? expenseIds : undefined,
+      mark_exported: filters.mark_exported !== undefined ? filters.mark_exported : 'false'
+    };
+
+    const res = await fetchWithAuth(`${BASE_URL}/reports/export/csv`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload)
+    });
+
+    if (!res.ok) {
+      const errData = await safeJson(res);
+      throw new Error(errData.error || `Failed to generate CSV (HTTP ${res.status})`);
     }
 
-    const url = this.getCsvExportUrl(filters);
-    const res = await fetchWithAuth(url);
-    if (!res.ok) {
-      const errText = await res.text().catch(() => '');
-      throw new Error(`Failed to download CSV (HTTP ${res.status}): ${errText || res.statusText}`);
-    }
     const blob = await res.blob();
-    const blobUrl = window.URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.style.display = 'none';
-    a.href = blobUrl;
-    a.download = `petty_cash_report_${Date.now()}.csv`;
-    document.body.appendChild(a);
-    a.click();
-    setTimeout(() => {
-      document.body.removeChild(a);
-      window.URL.revokeObjectURL(blobUrl);
-    }, 2000);
+    const reportTag = filters.report_id || targetExpenses?.[0]?.report_id || `petty_cash_statement_${Date.now()}`;
+    triggerBlobDownload(blob, `${reportTag}.csv`);
     return true;
   }
 };

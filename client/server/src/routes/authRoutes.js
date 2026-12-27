@@ -2,10 +2,10 @@ const express = require('express');
 const router = express.Router();
 const { db } = require('../config/supabase');
 const zohoBooksService = require('../services/zohoBooksService');
-const syncService = require('../services/syncService');
 const { requireAuth } = require('../middleware/authMiddleware');
 
 function sanitizeEmployee(emp) {
+  if (!emp) return null;
   const { password, ...safe } = emp;
   return safe;
 }
@@ -22,7 +22,7 @@ router.post('/login', async (req, res) => {
       });
     }
 
-    const employees = await db.getEmployees();
+    const employees = await db.getRawEmployees();
     const cleanId = identifier.trim().toLowerCase();
 
     const emp = employees.find(
@@ -45,7 +45,6 @@ router.post('/login', async (req, res) => {
       });
     }
 
-    // Default password if not configured
     const expectedPassword = emp.password || (emp.role === 'admin' ? 'admin123' : 'emp123');
 
     if (password !== expectedPassword) {
@@ -55,78 +54,54 @@ router.post('/login', async (req, res) => {
       });
     }
 
-    // Auto-normalize Shaibani account if unlinked or set to obsolete ID
-    if (emp && (emp.email === 'shaibani@company.com' || emp.id === 'emp-shaibani')) {
-      if (!emp.petty_cash_account_id || emp.petty_cash_account_id === '3095712000009241002') {
-        emp.petty_cash_account_id = '3095712000008522002';
-        emp.petty_cash_account_name = 'Ibrahim AL Shaibani';
-        await db.saveEmployee(emp);
-      }
-    }
-
-    // Sync latest balance from Zoho Books if account is linked
+    // Refresh official Zoho Books closing balance (read-only; NEVER pushes draft expenses!)
     if (emp.petty_cash_account_id) {
       try {
         const liveBal = await zohoBooksService.getPettyCashBalance(emp.petty_cash_account_id);
         if (typeof liveBal === 'number') {
-          emp.current_balance = liveBal;
-          await db.updateEmployeeBalance(emp.id, liveBal);
+          await db.updateEmployeeZohoBalance(emp.id, liveBal);
         }
       } catch (zErr) {
-        console.warn('Could not refresh balance during login:', zErr.message);
+        console.warn('Could not refresh Zoho balance during login:', zErr.message);
       }
     }
 
+    const enrichedEmp = await db.getEmployeeById(emp.id);
     const token = `pc-token-${emp.id}`;
-
-    // Kick off background Zoho sync (syncs pending expenses and refreshes COA)
-    syncService.runFullSync().catch(err => {
-      console.warn('Background sync on login error:', err.message);
-    });
 
     res.json({
       success: true,
       token,
-      employee: sanitizeEmployee(emp)
+      employee: sanitizeEmployee(enrichedEmp || emp)
     });
   } catch (err) {
     res.status(500).json({ success: false, error: err.message });
   }
 });
 
-// GET /api/auth/me - Validate current session and get updated profile
+// GET /api/auth/me - Validate current session and return fresh balance summary
 router.get('/me', requireAuth, async (req, res) => {
   try {
-    let emp = await db.getEmployeeById(req.user.id);
-    if (!emp) {
+    const rawEmp = await db.getEmployeeById(req.user.id);
+    if (!rawEmp) {
       return res.status(404).json({ success: false, error: 'User profile not found.' });
     }
 
-    // Auto-normalize Shaibani account if needed
-    if (emp && (emp.email === 'shaibani@company.com' || emp.id === 'emp-shaibani')) {
-      if (!emp.petty_cash_account_id || emp.petty_cash_account_id === '3095712000009241002') {
-        emp.petty_cash_account_id = '3095712000008522002';
-        emp.petty_cash_account_name = 'Ibrahim AL Shaibani';
-        await db.saveEmployee(emp);
-      }
-    }
-
-    // Attempt balance refresh from Zoho
-    if (emp.petty_cash_account_id) {
+    if (rawEmp.petty_cash_account_id) {
       try {
-        const liveBal = await zohoBooksService.getPettyCashBalance(emp.petty_cash_account_id);
+        const liveBal = await zohoBooksService.getPettyCashBalance(rawEmp.petty_cash_account_id);
         if (typeof liveBal === 'number') {
-          emp.current_balance = liveBal;
-          await db.updateEmployeeBalance(emp.id, liveBal);
+          await db.updateEmployeeZohoBalance(rawEmp.id, liveBal);
         }
-      } catch (zErr) {
-        // Soft fail
+      } catch {
+        // Soft fail — use cached Zoho balance
       }
     }
 
+    const refreshed = await db.getEmployeeById(rawEmp.id);
     res.json({
       success: true,
-      employee: sanitizeEmployee(emp)
+      employee: sanitizeEmployee(refreshed || rawEmp)
     });
   } catch (err) {
     res.status(500).json({ success: false, error: err.message });
@@ -138,7 +113,7 @@ router.post('/logout', (req, res) => {
   res.json({ success: true, message: 'Logged out successfully.' });
 });
 
-// GET /api/auth/demo-accounts - Deprecated/Removed
+// GET /api/auth/demo-accounts
 router.get('/demo-accounts', async (req, res) => {
   res.json({ success: true, accounts: [] });
 });

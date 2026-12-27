@@ -69,16 +69,18 @@ CREATE TABLE IF NOT EXISTS zoho_contacts_cache (
 -- 3. EMPLOYEES & PETTY CASH WALLETS
 -- ------------------------------------------------------------------------------
 CREATE TABLE IF NOT EXISTS employees (
-    id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+    id TEXT PRIMARY KEY DEFAULT uuid_generate_v4()::text,
     auth_user_id UUID, -- Optional link to Supabase auth.users
     name TEXT NOT NULL,
     email TEXT NOT NULL UNIQUE,
     employee_code TEXT NOT NULL UNIQUE,
+    password TEXT,
     role TEXT NOT NULL DEFAULT 'employee' CHECK (role IN ('admin', 'employee', 'manager')),
     petty_cash_account_id TEXT, -- Mapped Zoho Books Petty Cash account ID
     petty_cash_account_name TEXT, -- e.g. "Petty Cash - Alex Morgan"
-    initial_float NUMERIC(12,2) NOT NULL DEFAULT 1000.00,
-    current_balance NUMERIC(12,2) NOT NULL DEFAULT 1000.00,
+    initial_float NUMERIC(12,3) NOT NULL DEFAULT 1000.000,
+    zoho_balance NUMERIC(12,3) NOT NULL DEFAULT 1000.000,
+    current_balance NUMERIC(12,3) NOT NULL DEFAULT 1000.000,
     default_project_id TEXT,
     default_project_name TEXT,
     department TEXT DEFAULT 'Operations',
@@ -92,24 +94,27 @@ CREATE TABLE IF NOT EXISTS employees (
 -- ------------------------------------------------------------------------------
 CREATE TABLE IF NOT EXISTS petty_cash_topups (
     id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
-    employee_id UUID NOT NULL REFERENCES employees(id) ON DELETE CASCADE,
+    employee_id TEXT NOT NULL REFERENCES employees(id) ON DELETE CASCADE,
     topup_date DATE NOT NULL DEFAULT CURRENT_DATE,
-    amount NUMERIC(12,2) NOT NULL CHECK (amount > 0),
+    amount NUMERIC(12,3) NOT NULL CHECK (amount > 0),
     payment_mode TEXT DEFAULT 'Bank Transfer',
     notes TEXT,
     created_at TIMESTAMPTZ DEFAULT now()
 );
 
 -- ------------------------------------------------------------------------------
--- 5. PETTY CASH EXPENSES
+-- 5. PETTY CASH EXPENSES (Export-Gated Zoho Books Synchronization)
 -- ------------------------------------------------------------------------------
 CREATE TABLE IF NOT EXISTS expenses (
-    id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
-    employee_id UUID NOT NULL REFERENCES employees(id) ON DELETE CASCADE,
+    id TEXT PRIMARY KEY DEFAULT uuid_generate_v4()::text,
+    employee_id TEXT NOT NULL REFERENCES employees(id) ON DELETE CASCADE,
+    employee_name TEXT,
     expense_date DATE NOT NULL DEFAULT CURRENT_DATE,
-    amount NUMERIC(12,2) NOT NULL CHECK (amount > 0),
+    amount NUMERIC(12,3) NOT NULL CHECK (amount > 0),
     category_id TEXT NOT NULL, -- Zoho Books expense account ID
     category_name TEXT NOT NULL,
+    paid_through_account_id TEXT,
+    paid_through_account_name TEXT,
     description TEXT NOT NULL,
     project_id TEXT,
     project_name TEXT,
@@ -121,13 +126,42 @@ CREATE TABLE IF NOT EXISTS expenses (
     receipt_file_name TEXT,
     zoho_journal_id TEXT,
     zoho_journal_number TEXT,
-    sync_status TEXT NOT NULL DEFAULT 'pending' CHECK (sync_status IN ('pending', 'synced', 'failed')),
+    sync_status TEXT NOT NULL DEFAULT 'pending' CHECK (sync_status IN ('pending', 'not_synced', 'synced', 'failed', 'modified')),
     sync_error TEXT,
     last_synced_at TIMESTAMPTZ,
+    added_to_report BOOLEAN NOT NULL DEFAULT false,
+    added_to_report_at TIMESTAMPTZ,
+    is_exported BOOLEAN NOT NULL DEFAULT false,
+    exported_at TIMESTAMPTZ,
+    report_id TEXT,
+    recall_status TEXT,
+    recall_reason TEXT,
+    recall_requested_at TIMESTAMPTZ,
+    recall_requested_by TEXT,
+    recall_reviewed_by TEXT,
+    recall_reviewed_at TIMESTAMPTZ,
     created_by TEXT,
     created_at TIMESTAMPTZ DEFAULT now(),
     updated_at TIMESTAMPTZ DEFAULT now()
 );
+
+-- Idempotent migration for existing Supabase deployments
+ALTER TABLE employees ADD COLUMN IF NOT EXISTS password TEXT;
+ALTER TABLE employees ADD COLUMN IF NOT EXISTS zoho_balance NUMERIC(12,3);
+ALTER TABLE expenses ADD COLUMN IF NOT EXISTS employee_name TEXT;
+ALTER TABLE expenses ADD COLUMN IF NOT EXISTS paid_through_account_id TEXT;
+ALTER TABLE expenses ADD COLUMN IF NOT EXISTS paid_through_account_name TEXT;
+ALTER TABLE expenses ADD COLUMN IF NOT EXISTS added_to_report BOOLEAN DEFAULT false;
+ALTER TABLE expenses ADD COLUMN IF NOT EXISTS added_to_report_at TIMESTAMPTZ;
+ALTER TABLE expenses ADD COLUMN IF NOT EXISTS is_exported BOOLEAN DEFAULT false;
+ALTER TABLE expenses ADD COLUMN IF NOT EXISTS exported_at TIMESTAMPTZ;
+ALTER TABLE expenses ADD COLUMN IF NOT EXISTS report_id TEXT;
+ALTER TABLE expenses ADD COLUMN IF NOT EXISTS recall_status TEXT;
+ALTER TABLE expenses ADD COLUMN IF NOT EXISTS recall_reason TEXT;
+ALTER TABLE expenses ADD COLUMN IF NOT EXISTS recall_requested_at TIMESTAMPTZ;
+ALTER TABLE expenses ADD COLUMN IF NOT EXISTS recall_requested_by TEXT;
+ALTER TABLE expenses ADD COLUMN IF NOT EXISTS recall_reviewed_by TEXT;
+ALTER TABLE expenses ADD COLUMN IF NOT EXISTS recall_reviewed_at TIMESTAMPTZ;
 
 -- ------------------------------------------------------------------------------
 -- 6. AUDIT & SYNC LOGS
