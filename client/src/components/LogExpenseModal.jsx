@@ -136,37 +136,40 @@ export default function LogExpenseModal({
       const paidThroughAccName =
         activeEmployee?.petty_cash_account_name || `Petty Cash - ${activeEmployee?.name}`;
 
-      const formData = new FormData();
-      formData.append('employee_id', employeeId);
-      formData.append('employee_name', activeEmployee?.name || '');
-      formData.append('expense_date', expenseDate);
-      formData.append('amount', parsedAmount);
-      // Fixed non-editable expense account: Other Expenses
-      formData.append('category_id', defaultCategory.account_id);
-      formData.append('category_name', 'Other Expenses');
-      formData.append('paid_through_account_id', paidThroughAccId);
-      formData.append('paid_through_account_name', paidThroughAccName);
-      formData.append('description', description.trim());
-      formData.append('invoice_number', invoiceNumber.trim());
-      formData.append('added_to_report', editExpense ? String(Boolean(editExpense.added_to_report)) : 'false');
+      const resolvedProjectName = projectId
+        ? (selectedProj?.project_name || (editExpense && String(editExpense.project_id) === String(projectId) ? (editExpense.project_name || '') : ''))
+        : '';
 
-      if (projectId) {
-        formData.append('project_id', projectId);
-        formData.append('project_name', selectedProj?.project_name || (editExpense && String(editExpense.project_id) === String(projectId) ? (editExpense.project_name || '') : ''));
-        formData.append('customer_id', selectedProj?.customer_id || '');
-        formData.append('customer_name', selectedProj?.customer_name || '');
+      const fields = {
+        employee_id: employeeId,
+        employee_name: activeEmployee?.name || '',
+        expense_date: expenseDate,
+        amount: parsedAmount,
+        category_id: defaultCategory.account_id,
+        category_name: 'Other Expenses',
+        paid_through_account_id: paidThroughAccId,
+        paid_through_account_name: paidThroughAccName,
+        description: description.trim(),
+        invoice_number: invoiceNumber.trim(),
+        added_to_report: editExpense ? Boolean(editExpense.added_to_report) : false,
+        project_id: projectId || '',
+        project_name: resolvedProjectName,
+        customer_id: projectId ? (selectedProj?.customer_id || '') : '',
+        customer_name: projectId ? (selectedProj?.customer_name || '') : ''
+      };
+
+      // Use JSON for clean, fast updates when no file is attached; FormData when uploading a receipt file
+      let payload;
+      if (receiptFile || !editExpense) {
+        const formData = new FormData();
+        Object.entries(fields).forEach(([k, v]) => formData.append(k, String(v)));
+        if (receiptFile) formData.append('receipt', receiptFile);
+        payload = formData;
       } else {
-        formData.append('project_id', '');
-        formData.append('project_name', '');
-        formData.append('customer_id', '');
-        formData.append('customer_name', '');
+        payload = fields;
       }
 
-      if (receiptFile) {
-        formData.append('receipt', receiptFile);
-      }
-
-      await onExpenseSaved(formData, editExpense ? editExpense.id : null);
+      await onExpenseSaved(payload, editExpense ? editExpense.id : null);
       onClose();
     } catch (err) {
       setErrorMessage(err.message || 'Failed to save draft expense');

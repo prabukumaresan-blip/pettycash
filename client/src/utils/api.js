@@ -266,10 +266,12 @@ export const api = {
   },
 
   // Update local draft expense (never touches Zoho Books!)
-  async updateExpense(id, formData) {
+  async updateExpense(id, payload) {
+    const isFormData = typeof FormData !== 'undefined' && payload instanceof FormData;
     const res = await fetchWithAuth(`${BASE_URL}/expenses/${id}`, {
       method: 'PUT',
-      body: formData
+      headers: isFormData ? {} : { 'Content-Type': 'application/json' },
+      body: isFormData ? payload : JSON.stringify(payload)
     });
     return await safeJson(res);
   },

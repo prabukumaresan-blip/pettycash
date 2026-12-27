@@ -23,22 +23,33 @@ if (!process.env.SUPABASE_URL) {
   }
 }
 
-const SUPABASE_URL = process.env.SUPABASE_URL || '';
-const SUPABASE_KEY = process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.SUPABASE_ANON_KEY || '';
+const SUPABASE_URL =
+  process.env.SUPABASE_URL ||
+  process.env.NEXT_PUBLIC_SUPABASE_URL ||
+  '';
+const SUPABASE_KEY =
+  process.env.SUPABASE_SERVICE_ROLE_KEY ||
+  process.env.SUPABASE_ANON_KEY ||
+  process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY ||
+  '';
 
 let supabase = null;
 let isLiveSupabase = false;
 let checkPromise = null;
 let lastCheckTime = 0;
 let lastFailTime = 0;
-const FAIL_COOLDOWN = 10 * 60 * 1000; // 10 minutes backoff if Supabase is unreachable
+let lastSupabaseError = null;
+const FAIL_COOLDOWN = 15 * 1000; // 15 seconds backoff so cold-start blips recover immediately
 
 async function ensureLiveSupabase() {
   if (isLiveSupabase) return true;
-  if (!supabase) return false;
+  if (!supabase) {
+    lastSupabaseError = 'SUPABASE_URL or SUPABASE_SERVICE_ROLE_KEY / SUPABASE_ANON_KEY not set in environment';
+    return false;
+  }
   const now = Date.now();
   if (lastFailTime && (now - lastFailTime < FAIL_COOLDOWN)) {
-    return false; // Fast return without blocking on unreachable host
+    return false;
   }
   if (checkPromise && (now - lastCheckTime < 10000)) {
     return await checkPromise;
@@ -47,19 +58,28 @@ async function ensureLiveSupabase() {
 
   checkPromise = (async () => {
     try {
-      // Strict 1200ms timeout on ping to prevent hanging DNS/network resolution
+      // 5000ms timeout to accommodate serverless cold starts and Supabase wake-up
       const pingPromise = supabase.from('employees').select('id').limit(1);
       const timeoutPromise = new Promise((_, reject) =>
-        setTimeout(() => reject(new Error('Supabase ping timeout')), 1200)
+        setTimeout(() => reject(new Error('Supabase ping timeout (5000ms)')), 5000)
       );
 
       const res = await Promise.race([pingPromise, timeoutPromise]);
-      isLiveSupabase = !res.error;
-      if (!isLiveSupabase) lastFailTime = Date.now();
-      return isLiveSupabase;
-    } catch {
+      if (res && !res.error) {
+        isLiveSupabase = true;
+        lastSupabaseError = null;
+        return true;
+      }
       isLiveSupabase = false;
       lastFailTime = Date.now();
+      lastSupabaseError = res?.error?.message || 'Unknown Supabase query error';
+      console.warn('⚠️ Supabase ping error:', lastSupabaseError);
+      return false;
+    } catch (err) {
+      isLiveSupabase = false;
+      lastFailTime = Date.now();
+      lastSupabaseError = err.message || 'Supabase unreachable';
+      console.warn('⚠️ Supabase ping exception:', lastSupabaseError);
       return false;
     } finally {
       checkPromise = null;
@@ -1095,6 +1115,15 @@ function computeEmployeeBalanceView(emp, allExpenses = []) {
 const db = {
   get isLive() {
     return isLiveSupabase;
+  },
+  get isConfigured() {
+    return Boolean(supabase);
+  },
+  get lastError() {
+    return lastSupabaseError;
+  },
+  async ensureLive() {
+    return await ensureLiveSupabase();
   },
   supabase,
 

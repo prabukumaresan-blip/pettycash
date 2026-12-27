@@ -59,14 +59,17 @@ app.use('/uploads', express.static(uploadDir));
 app.use('/api/uploads', express.static(uploadDir));
 
 // Health check
-app.get(['/api/health', '/health'], (req, res) => {
+app.get(['/api/health', '/health'], async (req, res) => {
   const { db } = require('./config/supabase');
+  const live = await db.ensureLive();
   res.json({
     status: 'healthy',
     timestamp: new Date().toISOString(),
     service: 'Petty Cash Zoho Books Sync API',
     sync_mode: 'export_gated',
-    database_mode: db.isLive ? 'supabase_postgresql' : 'local_file_fallback'
+    database_mode: live ? 'supabase_postgresql' : 'local_file_fallback',
+    supabase_configured: db.isConfigured,
+    supabase_error: live ? null : db.lastError
   });
 });
 
