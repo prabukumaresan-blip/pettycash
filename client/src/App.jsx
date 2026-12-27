@@ -257,6 +257,9 @@ export default function App() {
     if (expenseId) {
       const res = await api.updateExpense(expenseId, formData);
       if (res && res.success) {
+        if (res.expense) {
+          setExpenses((prev) => prev.map((e) => (String(e.id) === String(expenseId) ? res.expense : e)));
+        }
         showToast(res.message || 'Draft expense updated locally.');
         await loadAllData();
       } else {

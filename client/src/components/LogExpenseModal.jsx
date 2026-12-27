@@ -35,6 +35,7 @@ export default function LogExpenseModal({
   const [invoiceNumber, setInvoiceNumber] = useState('');
   const [description, setDescription] = useState('');
   const [projectId, setProjectId] = useState('');
+  const [projectSearch, setProjectSearch] = useState('');
   const [categoryId, setCategoryId] = useState('');
   const [receiptFile, setReceiptFile] = useState(null);
   const [existingReceiptName, setExistingReceiptName] = useState('');
@@ -76,7 +77,8 @@ export default function LogExpenseModal({
       setExpenseDate(editExpense.expense_date || new Date().toISOString().split('T')[0]);
       setInvoiceNumber(editExpense.invoice_number || '');
       setDescription(editExpense.description || '');
-      setProjectId(editExpense.project_id || '');
+      setProjectId(editExpense.project_id ? String(editExpense.project_id) : '');
+      setProjectSearch('');
       setCategoryId(editExpense.category_id || defaultCategory.account_id);
       setReceiptFile(null);
       setExistingReceiptName(editExpense.receipt_file_name || '');
@@ -88,13 +90,14 @@ export default function LogExpenseModal({
       setInvoiceNumber('');
       setDescription('');
       const matchedEmp = employees.find((e) => e.id === defaultEmpId) || currentEmployee;
-      setProjectId(matchedEmp?.default_project_id || '');
+      setProjectId(matchedEmp?.default_project_id ? String(matchedEmp.default_project_id) : '');
+      setProjectSearch('');
       setCategoryId(defaultCategory.account_id);
       setReceiptFile(null);
       setExistingReceiptName('');
     }
     setErrorMessage('');
-  }, [isOpen, editExpense?.id, currentEmployee?.id, currentUser?.id]);
+  }, [isOpen, editExpense?.id]);
 
   const handleAmountChange = (e) => {
     const val = e.target.value;
@@ -150,16 +153,14 @@ export default function LogExpenseModal({
 
       if (projectId) {
         formData.append('project_id', projectId);
-        if (selectedProj) {
-          formData.append('project_name', selectedProj.project_name || '');
-          if (selectedProj.customer_id) {
-            formData.append('customer_id', selectedProj.customer_id);
-            formData.append('customer_name', selectedProj.customer_name || '');
-          }
-        }
+        formData.append('project_name', selectedProj?.project_name || (editExpense && String(editExpense.project_id) === String(projectId) ? (editExpense.project_name || '') : ''));
+        formData.append('customer_id', selectedProj?.customer_id || '');
+        formData.append('customer_name', selectedProj?.customer_name || '');
       } else {
         formData.append('project_id', '');
         formData.append('project_name', '');
+        formData.append('customer_id', '');
+        formData.append('customer_name', '');
       }
 
       if (receiptFile) {
@@ -340,22 +341,47 @@ export default function LogExpenseModal({
 
           {/* Project & Category */}
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            {/* Project */}
             <div>
               <label className="block text-xs font-semibold text-slate-700 mb-1 flex items-center space-x-1">
                 <Briefcase className="w-3.5 h-3.5 text-slate-400" />
                 <span>Zoho Books Project</span>
               </label>
+              <input
+                type="text"
+                value={projectSearch}
+                onChange={(e) => setProjectSearch(e.target.value)}
+                placeholder="Filter projects..."
+                className="w-full mb-1.5 px-2.5 py-1.5 rounded-lg border border-slate-200 bg-slate-50 text-slate-800 text-[11px] focus:outline-none focus:ring-1 focus:ring-blue-500 focus:bg-white"
+              />
               <select
                 value={projectId}
                 onChange={(e) => setProjectId(e.target.value)}
                 className="w-full px-3 py-2 rounded-lg border border-slate-200 bg-white text-slate-900 text-xs font-medium focus:ring-1 focus:ring-blue-500 focus:border-blue-500 truncate"
               >
                 <option value="">None / General Company Overheads</option>
-                {zohoProjects.map((p) => (
-                  <option key={p.project_id} value={p.project_id}>
-                    {p.project_name} {p.project_code ? `(${p.project_code})` : ''}
-                  </option>
-                ))}
+                {editExpense?.project_id &&
+                  !zohoProjects.some((p) => String(p.project_id) === String(editExpense.project_id)) && (
+                    <option value={String(editExpense.project_id)}>
+                      {editExpense.project_name || editExpense.project_id} (Current)
+                    </option>
+                  )}
+                {zohoProjects
+                  .filter((p) => {
+                    if (!projectSearch.trim()) return true;
+                    const q = projectSearch.toLowerCase();
+                    return (
+                      String(p.project_id) === String(projectId) ||
+                      (p.project_name && p.project_name.toLowerCase().includes(q)) ||
+                      (p.project_code && p.project_code.toLowerCase().includes(q)) ||
+                      (p.customer_name && p.customer_name.toLowerCase().includes(q))
+                    );
+                  })
+                  .map((p) => (
+                    <option key={p.project_id} value={String(p.project_id)}>
+                      {p.project_name} {p.project_code ? `(${p.project_code})` : ''}
+                    </option>
+                  ))}
               </select>
             </div>
 

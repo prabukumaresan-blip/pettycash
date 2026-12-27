@@ -682,8 +682,8 @@ class ZohoBooksService {
     }
   }
 
-  // Build clean Zoho Books Expense API payload (omitting undefined/null optional fields)
-  buildExpensePayload(expense, accountId) {
+  // Build clean Zoho Books Expense API payload
+  buildExpensePayload(expense, accountId, isUpdate = false) {
     const refNumber = expense.invoice_number && String(expense.invoice_number).trim()
       ? String(expense.invoice_number).trim()
       : (expense.id ? (String(expense.id).startsWith('PCA-') ? String(expense.id) : `PCA-${expense.id}`) : `PCA-${Date.now()}`);
@@ -696,8 +696,16 @@ class ZohoBooksService {
       description: expense.description || 'Petty cash purchase',
       reference_number: refNumber
     };
-    if (expense.project_id) payload.project_id = expense.project_id;
-    if (expense.customer_id) payload.customer_id = expense.customer_id;
+    if (expense.project_id) {
+      payload.project_id = expense.project_id;
+    } else if (isUpdate) {
+      payload.project_id = '';
+    }
+    if (expense.customer_id) {
+      payload.customer_id = expense.customer_id;
+    } else if (isUpdate) {
+      payload.customer_id = '';
+    }
     return payload;
   }
 
@@ -705,7 +713,7 @@ class ZohoBooksService {
   // Includes duplicate-prevention lookup when retrying a previously failed sync.
   async createExpenseJournal(expense, employee) {
     const accountId = await this.resolveEmployeePettyCashAccount(employee);
-    const payload = this.buildExpensePayload(expense, accountId);
+    const payload = this.buildExpensePayload(expense, accountId, false);
 
     // Duplicate-prevention guard on retry: if this expense previously failed (e.g. network timeout),
     // check whether Zoho already recorded it with the exact reference + date + amount + paid_through_account.
@@ -777,7 +785,7 @@ class ZohoBooksService {
     }
 
     const accountId = await this.resolveEmployeePettyCashAccount(employee);
-    const payload = this.buildExpensePayload(expense, accountId);
+    const payload = this.buildExpensePayload(expense, accountId, true);
 
     try {
       await this.makeApiRequest(`/expenses/${expense.zoho_journal_id}`, 'PUT', payload);

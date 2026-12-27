@@ -249,6 +249,24 @@ router.put('/:id', upload.single('receipt'), async (req, res) => {
       }
     });
 
+    // Guarantee project_id, project_name, customer_id, and customer_name stay consistent
+    if (req.body.project_id !== undefined) {
+      if (!updates.project_id) {
+        updates.project_id = null;
+        updates.project_name = null;
+        updates.customer_id = null;
+        updates.customer_name = null;
+      } else {
+        const allProjects = await db.getZohoProjects();
+        const matchedProj = (allProjects || []).find(p => String(p.project_id) === String(updates.project_id));
+        if (matchedProj) {
+          updates.project_name = matchedProj.project_name || updates.project_name;
+          updates.customer_id = matchedProj.customer_id || null;
+          updates.customer_name = matchedProj.customer_name || null;
+        }
+      }
+    }
+
     if (req.body.amount !== undefined) {
       const parsedAmount = parseFloat(req.body.amount);
       if (isNaN(parsedAmount) || parsedAmount <= 0) {

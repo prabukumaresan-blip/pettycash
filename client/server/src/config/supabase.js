@@ -996,6 +996,59 @@ function saveLocalData(data) {
   }
 }
 
+// Track any columns missing from an older live Supabase schema so writes never silently fail
+const missingSupabaseColumns = {
+  expenses: new Set(),
+  employees: new Set(),
+  zoho_config: new Set()
+};
+
+function extractMissingColumnName(errorMsg = '') {
+  if (!errorMsg) return null;
+  // PostgREST PGRST204: "Could not find the 'report_id' column of 'expenses' in the schema cache"
+  let m = errorMsg.match(/Could not find the '([^']+)' column/i);
+  if (m) return m[1];
+  // Postgres 42703: 'column "report_id" of relation "expenses" does not exist'
+  m = errorMsg.match(/column "([^"]+)" of relation/i);
+  if (m) return m[1];
+  // Generic: 'column expenses.report_id does not exist'
+  m = errorMsg.match(/column [a-z0-9_]+\.([a-z0-9_]+) does not exist/i);
+  if (m) return m[1];
+  return null;
+}
+
+// Resilient Supabase write helper: automatically strips columns absent from an older live DB schema and retries
+async function resilientSupabaseWrite(table, operation, payload, matchCol = null, matchVal = null) {
+  const missingSet = missingSupabaseColumns[table] || new Set();
+  const cleanPayload = { ...payload };
+  missingSet.forEach(col => delete cleanPayload[col]);
+
+  for (let attempt = 0; attempt < 20; attempt++) {
+    let res;
+    if (operation === 'update' && matchCol) {
+      res = await supabase.from(table).update(cleanPayload).eq(matchCol, matchVal).select().maybeSingle();
+    } else {
+      res = await supabase.from(table).upsert(cleanPayload).select().maybeSingle();
+    }
+
+    if (!res.error) {
+      return { data: res.data, error: null };
+    }
+
+    const missingCol = extractMissingColumnName(res.error.message || '');
+    if (missingCol && Object.prototype.hasOwnProperty.call(cleanPayload, missingCol)) {
+      console.warn(`⚠️ Supabase [${table}] missing column '${missingCol}' — auto-stripping and retrying write.`);
+      missingSet.add(missingCol);
+      delete cleanPayload[missingCol];
+      continue;
+    }
+
+    return { data: null, error: res.error };
+  }
+
+  return { data: null, error: new Error(`Supabase write to ${table} exceeded schema retry limit`) };
+}
+
 // Helper: compute transparent balance fields for an employee
 // zoho_balance: official closing balance from Zoho Books (includes only synced expenses)
 // pending_export_total: sum of local draft/unsynced expenses NOT YET in Zoho Books
@@ -1143,7 +1196,7 @@ const db = {
         if (persistEmp[col] !== undefined) dbEmp[col] = persistEmp[col];
       });
       dbEmp.updated_at = new Date().toISOString();
-      const { error } = await supabase.from('employees').upsert(dbEmp);
+      const { error } = await resilientSupabaseWrite('employees', 'upsert', dbEmp);
       if (error) console.warn('Supabase employee upsert notice:', error.message);
     }
 
@@ -1342,8 +1395,14 @@ const db = {
   async getExpenseById(id) {
     const live = await ensureLiveSupabase();
     if (live) {
-      const { data } = await supabase.from('expenses').select('*').or(`id.eq.${id},zoho_journal_id.eq.${id}`).maybeSingle();
-      if (data) return data;
+      try {
+        const byId = await supabase.from('expenses').select('*').eq('id', id).maybeSingle();
+        if (!byId.error && byId.data) return byId.data;
+      } catch {}
+      try {
+        const byZoho = await supabase.from('expenses').select('*').eq('zoho_journal_id', id).maybeSingle();
+        if (!byZoho.error && byZoho.data) return byZoho.data;
+      } catch {}
     }
     const store = loadLocalData();
     return (store.expenses || []).find(e =>
@@ -1436,7 +1495,30 @@ const db = {
       }
       dbExpense.updated_at = nowIso;
 
-      const { data, error } = await supabase.from('expenses').upsert(dbExpense).select().single();
+      // Check if row already exists in Supabase (by id or zoho_journal_id) so edits use UPDATE cleanly
+      let supaResult;
+      let existingRow = null;
+      if (dbExpense.id) {
+        try {
+          const r = await supabase.from('expenses').select('id').eq('id', dbExpense.id).maybeSingle();
+          if (!r.error && r.data) existingRow = r.data;
+        } catch {}
+      }
+      if (!existingRow && dbExpense.zoho_journal_id) {
+        try {
+          const r = await supabase.from('expenses').select('id').eq('zoho_journal_id', dbExpense.zoho_journal_id).maybeSingle();
+          if (!r.error && r.data) existingRow = r.data;
+        } catch {}
+      }
+
+      if (existingRow) {
+        const { id: _id, ...updateFields } = dbExpense;
+        supaResult = await resilientSupabaseWrite('expenses', 'update', updateFields, 'id', existingRow.id);
+      } else {
+        supaResult = await resilientSupabaseWrite('expenses', 'upsert', dbExpense);
+      }
+
+      const { data, error } = supaResult;
       if (!error && data) {
         if (existing) {
           Object.assign(existing, expense, data, { updated_at: nowIso });
@@ -1445,9 +1527,10 @@ const db = {
         }
         saveLocalData(store);
         await this.recalculateBalance(expense.employee_id);
-        return existing || store.expenses[0];
+        return { ...expense, ...data };
       } else if (error) {
-        console.warn('⚠️ Supabase expense upsert notice:', error.message);
+        console.error('❌ Supabase expense write failed:', error.message);
+        throw new Error(`Database save failed: ${error.message}`);
       }
     }
 
