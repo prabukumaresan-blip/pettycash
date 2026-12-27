@@ -83,17 +83,16 @@ class SyncService {
     return this.syncReferenceData();
   }
 
-  // Generate a consistent, human-readable Report ID for an export batch
+  // Generate a consistent, human-readable Report File ID for an export batch
   generateReportId(expenses = [], explicitReportId = null) {
     if (explicitReportId) return explicitReportId;
     const now = new Date();
     const dateStamp = now.toISOString().substring(0, 10).replace(/-/g, '');
     const timeStamp = now.toISOString().substring(11, 16).replace(':', '');
-    const first = expenses[0] || {};
-    const empTag = (first.employee_code || first.employee_name || 'BATCH')
-      .replace(/[^a-zA-Z0-9]/g, '')
-      .toUpperCase()
-      .slice(0, 6) || 'BATCH';
+    const uniqueEmps = [...new Set(expenses.map(e => e.employee_name).filter(Boolean))];
+    const empTag = uniqueEmps.length === 1
+      ? uniqueEmps[0].replace(/[^a-zA-Z0-9]/g, '').toUpperCase().slice(0, 8) || 'STAFF'
+      : 'BATCH';
     return `REP-${empTag}-${dateStamp}-${timeStamp}`;
   }
 
@@ -191,10 +190,10 @@ class SyncService {
             sync_error: null,
             last_synced_at: now,
             added_to_report: true,
-            added_to_report_at: exp.added_to_report_at || now,
+            added_to_report_at: now,
             is_exported: true,
-            exported_at: exp.exported_at || now,
-            report_id: exp.report_id || batchReportId,
+            exported_at: now,
+            report_id: batchReportId,
             recall_status: null
           });
 

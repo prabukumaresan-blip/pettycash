@@ -286,6 +286,7 @@ const handlePdfExport = async (req, res) => {
     const syncedCount = expenses.filter(e => e.sync_status === 'synced' && e.zoho_journal_id).length;
     const reportNumber = payload.report_id || expenses[0]?.report_id || `REP-${Date.now()}`;
 
+    const isInline = payload.inline === 'true' || payload.inline === true;
     const doc = new PDFDocument({ margin: 40, size: 'A4', bufferPages: true });
     const chunks = [];
     doc.on('data', chunk => chunks.push(chunk));
@@ -293,7 +294,7 @@ const handlePdfExport = async (req, res) => {
       const pdfBuffer = Buffer.concat(chunks);
       res.setHeader('Content-Type', 'application/pdf');
       res.setHeader('Content-Length', pdfBuffer.length);
-      res.setHeader('Content-Disposition', `attachment; filename=${reportNumber}.pdf`);
+      res.setHeader('Content-Disposition', `${isInline ? 'inline' : 'attachment'}; filename=${reportNumber}.pdf`);
       res.send(pdfBuffer);
     });
     doc.on('error', (err) => {

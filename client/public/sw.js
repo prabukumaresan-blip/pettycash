@@ -1,4 +1,4 @@
-const CACHE_NAME = 'pettycash-v4-20261227';
+const CACHE_NAME = 'pettycash-v5-20261227';
 const STATIC_ASSETS = [
   '/manifest.json',
   '/icon-192.svg',

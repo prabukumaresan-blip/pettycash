@@ -495,6 +495,36 @@ export const api = {
     return await safeJson(res);
   },
 
+  // Fetch PDF Statement as a Blob URL for inline viewing inside Export Center
+  async previewPdfReport(filters = {}, targetExpenses = null) {
+    const user = getStoredUser();
+    const expenseIds = targetExpenses && Array.isArray(targetExpenses)
+      ? targetExpenses.map(e => e.id).filter(Boolean)
+      : (filters.expense_ids ? String(filters.expense_ids).split(',').filter(Boolean) : []);
+
+    const payload = {
+      ...filters,
+      inline: 'true',
+      auth_user_id: user?.id,
+      expense_ids: expenseIds.length > 0 ? expenseIds : undefined,
+      mark_exported: 'false'
+    };
+
+    const res = await fetchWithAuth(`${BASE_URL}/reports/export/pdf`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload)
+    });
+
+    if (!res.ok) {
+      const errData = await safeJson(res);
+      throw new Error(errData.error || `Failed to load PDF preview (HTTP ${res.status})`);
+    }
+
+    const blob = await res.blob();
+    return window.URL.createObjectURL(blob);
+  },
+
   // Download PDF Statement (pass mark_exported: 'false' when already synced via exportAndSyncExpenses or reprinting)
   async downloadPdfReport(filters = {}, targetExpenses = null) {
     const user = getStoredUser();

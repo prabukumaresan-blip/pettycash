@@ -533,12 +533,6 @@ export default function App() {
             }}
             onDeleteExpense={handleDeleteExpense}
             onOpenExportModal={handleOpenExportModal}
-            onSyncNow={handleRefreshZohoReference}
-            isSyncing={isSyncingRefData}
-            onUpdateReportStatus={handleUpdateExpenseReportStatus}
-            onNavigateToReports={() => setActiveTab('reports')}
-            onApproveRecall={handleApproveExpenseRecall}
-            onRejectRecall={handleRejectExpenseRecall}
             onViewReceipt={(url, fileName) => setActiveReceipt({ url, fileName })}
           />
         )}
@@ -547,15 +541,8 @@ export default function App() {
           <ReportsView
             expenses={expenses}
             employees={employees}
-            projects={projects}
             currentUser={currentUser}
-            onOpenExportModal={handleOpenExportModal}
-            onUpdateReportStatus={handleUpdateExpenseReportStatus}
-            onDeleteExpense={handleDeleteExpense}
             onRequestRecall={handleRequestExpenseRecall}
-            onApproveRecall={handleApproveExpenseRecall}
-            onRejectRecall={handleRejectExpenseRecall}
-            onRefreshData={loadAllData}
             onViewReceipt={(url, fileName) => setActiveReceipt({ url, fileName })}
           />
         )}
@@ -622,6 +609,7 @@ export default function App() {
         defaultReportId={exportModalState.reportId}
         onClose={() => setExportModalState({ isOpen: false, expenses: [], defaultFormat: 'pdf', reportId: null })}
         onComplete={handleExportSyncComplete}
+        onGoToExportCenter={() => setActiveTab('reports')}
       />
 
       {/* Employee Management Modal (Admin only) */}

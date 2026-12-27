@@ -6,7 +6,6 @@ import {
   AlertTriangle,
   Printer,
   Download,
-  Lock,
   RefreshCw,
   ArrowRight,
   FileSpreadsheet,
@@ -23,7 +22,8 @@ export default function ExportSyncModal({
   defaultFormat = 'pdf',
   defaultReportId = null,
   onClose,
-  onComplete
+  onComplete,
+  onGoToExportCenter
 }) {
   const [phase, setPhase] = useState('review'); // 'review' | 'syncing' | 'result'
   const [selectedFormat, setSelectedFormat] = useState(defaultFormat || 'pdf');
@@ -252,9 +252,9 @@ export default function ExportSyncModal({
               {/* Export Output Format Selection */}
               <div>
                 <label className="block text-xs font-bold text-slate-700 uppercase tracking-wider mb-2">
-                  Export Action
+                  Export File Format
                 </label>
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                   <button
                     type="button"
                     onClick={() => setSelectedFormat('pdf')}
@@ -266,10 +266,10 @@ export default function ExportSyncModal({
                   >
                     <div className="flex items-center space-x-2">
                       <Printer className={`w-4 h-4 ${selectedFormat === 'pdf' ? 'text-blue-600' : 'text-slate-500'}`} />
-                      <span className="text-xs font-bold text-slate-900">Sync & PDF</span>
+                      <span className="text-xs font-bold text-slate-900">PDF Statement + Sync Zoho</span>
                     </div>
                     <p className="text-[11px] text-slate-500 mt-1">
-                      Sync to Zoho & download official PDF statement
+                      Sync to Zoho Books, save to Export Center & download PDF
                     </p>
                   </button>
 
@@ -284,28 +284,10 @@ export default function ExportSyncModal({
                   >
                     <div className="flex items-center space-x-2">
                       <Download className={`w-4 h-4 ${selectedFormat === 'csv' ? 'text-blue-600' : 'text-slate-500'}`} />
-                      <span className="text-xs font-bold text-slate-900">Sync & CSV</span>
+                      <span className="text-xs font-bold text-slate-900">CSV Spreadsheet + Sync Zoho</span>
                     </div>
                     <p className="text-[11px] text-slate-500 mt-1">
-                      Sync to Zoho & download Excel/CSV ledger
-                    </p>
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => setSelectedFormat('sync_only')}
-                    className={`p-3 rounded-xl border text-left transition cursor-pointer ${
-                      selectedFormat === 'sync_only'
-                        ? 'border-blue-600 bg-blue-50/60 ring-1 ring-blue-600/30'
-                        : 'border-slate-200 bg-white hover:bg-slate-50'
-                    }`}
-                  >
-                    <div className="flex items-center space-x-2">
-                      <Lock className={`w-4 h-4 ${selectedFormat === 'sync_only' ? 'text-blue-600' : 'text-slate-500'}`} />
-                      <span className="text-xs font-bold text-slate-900">Sync & Archive</span>
-                    </div>
-                    <p className="text-[11px] text-slate-500 mt-1">
-                      Sync to Zoho & archive without file download
+                      Sync to Zoho Books, save to Export Center & download CSV
                     </p>
                   </button>
                 </div>
@@ -546,15 +528,29 @@ export default function ExportSyncModal({
             ) : (
               <>
                 <span className="text-[11px] text-slate-500">
-                  Balances and reports have been updated automatically.
+                  Exported file saved in Export Center.
                 </span>
-                <button
-                  type="button"
-                  onClick={onClose}
-                  className="px-5 py-2 rounded-lg text-xs font-bold bg-slate-900 hover:bg-slate-800 text-white transition cursor-pointer"
-                >
-                  Done
-                </button>
+                <div className="flex items-center space-x-2">
+                  {onGoToExportCenter && syncResult?.exported_count > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onClose();
+                        onGoToExportCenter();
+                      }}
+                      className="px-4 py-2 rounded-lg text-xs font-bold bg-blue-600 hover:bg-blue-700 text-white transition cursor-pointer"
+                    >
+                      View in Export Center
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={onClose}
+                    className="px-5 py-2 rounded-lg text-xs font-bold bg-slate-900 hover:bg-slate-800 text-white transition cursor-pointer"
+                  >
+                    Done
+                  </button>
+                </div>
               </>
             )}
           </div>
