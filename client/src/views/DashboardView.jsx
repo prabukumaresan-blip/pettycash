@@ -174,7 +174,11 @@ export default function DashboardView({
                     : 'bg-slate-800 text-slate-300 border-slate-700'
                 }`}
               >
-                {settlement.accountingSideShort}
+                {settlement.isEmployeeOwing
+                  ? 'You have Balance'
+                  : settlement.isCompanyOwing
+                  ? 'Company has to pay'
+                  : 'Settled'}
               </span>
             </div>
 
