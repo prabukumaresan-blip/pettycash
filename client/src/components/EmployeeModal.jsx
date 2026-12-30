@@ -345,7 +345,9 @@ export default function EmployeeModal({
               className="w-full px-3 py-2.5 rounded-xl border border-slate-200 bg-slate-50/50 text-slate-900 text-sm font-medium focus:ring-2 focus:ring-blue-500 focus:bg-white transition"
             >
               <option value="">None / Unassigned (General Operations)</option>
-              {projects.map((p) => (
+              {projects
+                .filter((p) => String(p.status || 'active').toLowerCase() === 'active')
+                .map((p) => (
                 <option key={p.project_id} value={p.project_id}>
                   {p.project_name} ({p.project_code || 'No Code'})
                 </option>

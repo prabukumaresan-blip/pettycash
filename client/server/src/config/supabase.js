@@ -1973,8 +1973,9 @@ const db = {
     saveLocalData(store);
   },
 
-  async getZohoProjects(companyId = DEFAULT_COMPANY_ID) {
+  async getZohoProjects(companyId = DEFAULT_COMPANY_ID, includeInactive = false) {
     const targetId = companyId || DEFAULT_COMPANY_ID;
+    const isActiveProject = (p) => String(p.status || 'active').toLowerCase() === 'active';
     const live = await ensureLiveSupabase();
     if (live) {
       try {
@@ -1983,13 +1984,16 @@ const db = {
           .select('*')
           .eq('company_id', targetId)
           .order('project_name', { ascending: true });
-        if (!error && data && data.length) return data;
+        if (!error && data && data.length) {
+          return includeInactive ? data : data.filter(isActiveProject);
+        }
       } catch (err) {
         console.warn('Supabase projects query notice:', err.message);
       }
     }
     const store = loadLocalData();
-    return (store.zoho_projects || []).filter(p => (p.company_id || DEFAULT_COMPANY_ID) === targetId);
+    const list = (store.zoho_projects || []).filter(p => (p.company_id || DEFAULT_COMPANY_ID) === targetId);
+    return includeInactive ? list : list.filter(isActiveProject);
   },
 
   async setZohoProjects(projects, companyId = DEFAULT_COMPANY_ID) {
@@ -2003,6 +2007,8 @@ const db = {
     const live = await ensureLiveSupabase();
     if (live) {
       try {
+        // Replace company's project cache so newly inactivated Zoho projects are removed immediately
+        await supabase.from('zoho_projects_cache').delete().eq('company_id', targetId);
         for (let i = 0; i < stamped.length; i += 100) {
           await supabase.from('zoho_projects_cache').upsert(stamped.slice(i, i + 100));
         }

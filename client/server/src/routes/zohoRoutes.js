@@ -302,7 +302,7 @@ router.get('/chart-of-accounts', async (req, res) => {
   }
 });
 
-// GET Synced Projects for active company
+// GET Synced Active Projects for active company
 router.get('/projects', async (req, res) => {
   try {
     const cid = req.companyId || DEFAULT_COMPANY_ID;
@@ -315,7 +315,10 @@ router.get('/projects', async (req, res) => {
         console.warn(`Real-time projects sync notice (${cid}):`, syncErr.message);
       }
     }
-    res.json({ success: true, company_id: cid, projects: projects || [] });
+    const activeOnly = (projects || []).filter(
+      p => String(p.status || 'active').toLowerCase() === 'active'
+    );
+    res.json({ success: true, company_id: cid, projects: activeOnly });
   } catch (err) {
     res.status(500).json({ success: false, error: err.message });
   }

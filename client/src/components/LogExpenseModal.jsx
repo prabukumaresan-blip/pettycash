@@ -378,6 +378,7 @@ export default function LogExpenseModal({
                   )}
                 {zohoProjects
                   .filter((p) => {
+                    if (String(p.status || 'active').toLowerCase() !== 'active') return false;
                     if (!projectSearch.trim()) return true;
                     const q = projectSearch.toLowerCase();
                     return (

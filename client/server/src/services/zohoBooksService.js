@@ -565,27 +565,43 @@ class ZohoBooksService {
     }
   }
 
-  // Sync Projects for a specific company
+  // Sync ONLY Active Projects for a specific company (paginated, excludes inactive projects)
   async syncProjects(companyId = DEFAULT_COMPANY_ID) {
     const cid = companyId || DEFAULT_COMPANY_ID;
     try {
-      const response = await this.makeApiRequest(cid, '/projects', 'GET', null, { per_page: 200 });
-      const rawProjects = response.projects || [];
-      const mapped = rawProjects.map(proj => ({
+      const allRawProjects = [];
+      for (let page = 1; page <= 5; page++) {
+        const response = await this.makeApiRequest(cid, '/projects', 'GET', null, {
+          filter_by: 'Status.Active',
+          per_page: 200,
+          page
+        });
+        const batch = response.projects || [];
+        allRawProjects.push(...batch);
+        if (!response.page_context?.has_more_page || batch.length === 0) {
+          break;
+        }
+      }
+
+      const activeProjects = allRawProjects.filter(
+        proj => String(proj.status || '').toLowerCase() === 'active'
+      );
+
+      const mapped = activeProjects.map(proj => ({
         company_id: cid,
         project_id: String(proj.project_id),
         project_name: proj.project_name,
         project_code: proj.project_code || '',
         customer_id: proj.customer_id || null,
         customer_name: proj.customer_name || '',
-        status: proj.status || 'active',
+        status: 'active',
         last_synced: new Date().toISOString()
       }));
 
       mapped.sort((a, b) => (a.project_name || '').localeCompare(b.project_name || ''));
 
       await db.setZohoProjects(mapped, cid);
-      await db.addSyncLog('projects_sync', 'success', { count: mapped.length, company_id: cid }, null, cid);
+      await db.addSyncLog('projects_sync', 'success', { count: mapped.length, active_only: true, company_id: cid }, null, cid);
       return mapped;
     } catch (err) {
       await db.addSyncLog('projects_sync', 'failure', { company_id: cid }, err.message, cid);
