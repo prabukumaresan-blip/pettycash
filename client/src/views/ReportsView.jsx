@@ -61,10 +61,11 @@ export default function ReportsView({
     setTimeout(() => setFeedback(null), 4000);
   };
 
-  // ONLY exported expenses belong in Export Center
+  // Exported (or legacy already-synced & non-recalled) expenses belong in Export Center
   const exportedExpenses = useMemo(() => {
     return (allExpenses || []).filter((e) => {
-      if (!e.is_exported) return false;
+      const isLegacySynced = e.sync_status === 'synced' && Boolean(e.zoho_journal_id) && e.recall_status !== 'approved';
+      if (!e.is_exported && !isLegacySynced) return false;
 
       const effectiveEmpId = selectedEmployeeId || (!isAdmin && currentUser?.id ? currentUser.id : '');
       if (effectiveEmpId) {

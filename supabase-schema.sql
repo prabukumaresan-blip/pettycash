@@ -241,6 +241,17 @@ ALTER TABLE sync_logs ADD COLUMN IF NOT EXISTS company_id TEXT NOT NULL DEFAULT 
 -- Promote Kumaresan to Super Admin
 UPDATE employees SET is_super_admin = true WHERE lower(email) = 'kumaresan@company.com';
 
+-- Archive any legacy pre-redesign expenses that were already synced to Zoho Books (unless explicitly recalled)
+UPDATE expenses
+SET
+    is_exported = true,
+    added_to_report = true,
+    exported_at = COALESCE(exported_at, last_synced_at, updated_at, now())
+WHERE is_exported = false
+  AND sync_status = 'synced'
+  AND zoho_journal_id IS NOT NULL
+  AND recall_status IS DISTINCT FROM 'approved';
+
 -- Copy existing zoho_config into comp-bright-flowers if not yet populated
 UPDATE companies c
 SET

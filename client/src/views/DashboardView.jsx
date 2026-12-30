@@ -48,10 +48,19 @@ export default function DashboardView({
     : currentEmployee;
   const activeAccountOwner = targetEmployee || effectiveUser;
 
-  // Unexported local expenses only (stored in Supabase — NOT exported to Zoho Books)
+  const isWorkspaceExpense = (e) => {
+    if (e.is_exported) return false;
+    if (e.sync_status === 'synced' && e.zoho_journal_id && e.recall_status !== 'approved') {
+      return false;
+    }
+    return true;
+  };
+
+  // Unexported local expenses only (stored in Supabase — NOT exported/synced to Zoho Books)
+  // Legacy already-synced rows (unless explicitly recalled by Admin) belong in Export Center, never Workspace
   const unexportedExpenses = useMemo(() => {
     return (expenses || []).filter((e) => {
-      if (e.is_exported) return false;
+      if (!isWorkspaceExpense(e)) return false;
       if (isAdmin && !selectedEmployeeFilter) return true;
       const emp = targetEmployee || currentEmployee;
       if (!emp) return true;
@@ -243,11 +252,11 @@ export default function DashboardView({
                 onChange={(e) => setSelectedEmployeeFilter(e.target.value)}
                 className="w-full sm:w-48 px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white text-xs font-semibold text-slate-900 focus:outline-none focus:ring-1 focus:ring-blue-500"
               >
-                <option value="">All Staff ({expenses.filter((e) => !e.is_exported).length})</option>
+                <option value="">All Staff ({expenses.filter(isWorkspaceExpense).length})</option>
                 {employees.map((emp) => {
                   const count = expenses.filter(
                     (e) =>
-                      !e.is_exported &&
+                      isWorkspaceExpense(e) &&
                       (e.employee_id === emp.id ||
                         (e.employee_name && emp.name && e.employee_name.toLowerCase().trim() === emp.name.toLowerCase().trim()))
                   ).length;
