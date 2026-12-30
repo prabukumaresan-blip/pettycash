@@ -172,6 +172,72 @@ router.post('/settings', async (req, res) => {
   }
 });
 
+// POST Copy Zoho Books OAuth credentials from another connected company (Super Admin only)
+// Useful when multiple LLCs / organizations live under the same Zoho Books account with different Organization IDs.
+router.post('/copy-oauth', async (req, res) => {
+  try {
+    if (!req.user || !req.user.is_super_admin) {
+      return res.status(403).json({ success: false, error: 'Super Admin permissions required.' });
+    }
+    const cid = req.companyId || DEFAULT_COMPANY_ID;
+    const {
+      source_company_id = DEFAULT_COMPANY_ID,
+      organization_id,
+      organization_name,
+      sync_now = true
+    } = req.body || {};
+
+    const sourceCfg = await db.getZohoConfig(source_company_id);
+    if (!sourceCfg || !sourceCfg.client_id || !sourceCfg.refresh_token) {
+      return res.status(400).json({
+        success: false,
+        error: `Source company (${source_company_id}) does not have an active Zoho OAuth connection to copy.`
+      });
+    }
+
+    const updates = {
+      client_id: sourceCfg.client_id,
+      client_secret: sourceCfg.client_secret,
+      redirect_uri: sourceCfg.redirect_uri,
+      access_token: sourceCfg.access_token,
+      refresh_token: sourceCfg.refresh_token,
+      token_expires_at: sourceCfg.token_expires_at,
+      dc_region: sourceCfg.dc_region || 'com',
+      is_connected: true,
+      mock_mode: false
+    };
+    if (organization_id !== undefined && String(organization_id).trim()) {
+      updates.organization_id = String(organization_id).trim();
+    }
+    if (organization_name !== undefined && String(organization_name).trim()) {
+      updates.organization_name = String(organization_name).trim();
+    }
+
+    const saved = await db.updateZohoConfig(updates, cid);
+    let syncResult = null;
+    if (sync_now && saved?.organization_id) {
+      syncResult = await syncService.syncReferenceData(cid);
+    }
+
+    res.json({
+      success: true,
+      company_id: cid,
+      message: `Connected Zoho Books OAuth from ${source_company_id}${saved?.organization_id ? ` (Org #${saved.organization_id})` : ''}.`,
+      config: {
+        organization_id: saved?.organization_id || '',
+        organization_name: saved?.organization_name || '',
+        dc_region: saved?.dc_region || 'com',
+        is_connected: Boolean(saved?.is_connected),
+        default_expense_account_id: saved?.default_expense_account_id || '',
+        default_expense_account_name: saved?.default_expense_account_name || 'Other Expenses'
+      },
+      sync_result: syncResult
+    });
+  } catch (err) {
+    res.status(500).json({ success: false, error: err.message });
+  }
+});
+
 // POST Trigger manual REFERENCE DATA sync for the active company
 // Strictly NEVER pushes unexported expenses or deletes local drafts!
 router.post('/sync', async (req, res) => {

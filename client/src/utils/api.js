@@ -530,6 +530,20 @@ export const api = {
     return await safeJson(res);
   },
 
+  async copyZohoOAuth(sourceCompanyId = 'comp-bright-flowers', organizationId = '', organizationName = '') {
+    const res = await fetchWithAuth(`${BASE_URL}/zoho/copy-oauth`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        source_company_id: sourceCompanyId,
+        organization_id: organizationId,
+        organization_name: organizationName,
+        sync_now: Boolean(organizationId)
+      })
+    });
+    return await safeJson(res);
+  },
+
   async updateZohoSettings(settings) {
     const res = await fetchWithAuth(`${BASE_URL}/zoho/settings`, {
       method: 'POST',

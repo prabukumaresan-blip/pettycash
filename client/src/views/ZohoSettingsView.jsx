@@ -35,6 +35,7 @@ export default function ZohoSettingsView({
 
   const [organizations, setOrganizations] = useState([]);
   const [isLoadingOrgs, setIsLoadingOrgs] = useState(false);
+  const [isCopyingOAuth, setIsCopyingOAuth] = useState(false);
   const [accounts, setAccounts] = useState([]);
   const [projects, setProjects] = useState([]);
   const [syncLogs, setSyncLogs] = useState([]);
@@ -117,6 +118,24 @@ export default function ZohoSettingsView({
       setSaveMessage('Error: ' + err.message);
     } finally {
       setIsSaving(false);
+    }
+  };
+
+  const handleCopyPrimaryOAuth = async () => {
+    setIsCopyingOAuth(true);
+    setSaveMessage('');
+    try {
+      const res = await api.copyZohoOAuth('comp-bright-flowers', organizationId, organizationName || activeCompany?.name || '');
+      if (res.success) {
+        setSaveMessage(res.message || 'Linked Zoho Books OAuth from Bright Flowers. Click Fetch Orgs to pick your Organization ID.');
+        await onRefreshZohoStatus();
+      } else {
+        setSaveMessage('Error: ' + (res.error || 'Could not copy Zoho OAuth'));
+      }
+    } catch (err) {
+      setSaveMessage('Error: ' + err.message);
+    } finally {
+      setIsCopyingOAuth(false);
     }
   };
 
@@ -276,13 +295,28 @@ export default function ZohoSettingsView({
             </div>
           </div>
 
-          <button
-            onClick={handleConnectOAuth}
-            className="px-3.5 py-1.5 rounded-lg text-xs font-semibold bg-white text-slate-800 border border-slate-200 hover:bg-slate-50 shadow-2xs transition flex items-center space-x-1.5 cursor-pointer"
-          >
-            <ExternalLink className="w-3.5 h-3.5 text-slate-500" />
-            <span>{isConnected ? 'Re-authorize OAuth 2.0' : 'Connect with Zoho Books'}</span>
-          </button>
+          <div className="flex items-center space-x-2 flex-wrap gap-y-2">
+            {!isConnected && activeCompany?.id && activeCompany.id !== 'comp-bright-flowers' && (
+              <button
+                type="button"
+                onClick={handleCopyPrimaryOAuth}
+                disabled={isCopyingOAuth}
+                className="px-3.5 py-1.5 rounded-lg text-xs font-semibold bg-blue-600 hover:bg-blue-700 text-white shadow-2xs transition flex items-center space-x-1.5 cursor-pointer disabled:opacity-50"
+                title="Reuse the same Zoho Books OAuth login as Bright Flowers for another organization under the same Zoho account"
+              >
+                <Building2 className="w-3.5 h-3.5" />
+                <span>{isCopyingOAuth ? 'Linking...' : 'Use Same Zoho Login as Bright Flowers'}</span>
+              </button>
+            )}
+
+            <button
+              onClick={handleConnectOAuth}
+              className="px-3.5 py-1.5 rounded-lg text-xs font-semibold bg-white text-slate-800 border border-slate-200 hover:bg-slate-50 shadow-2xs transition flex items-center space-x-1.5 cursor-pointer"
+            >
+              <ExternalLink className="w-3.5 h-3.5 text-slate-500" />
+              <span>{isConnected ? 'Re-authorize OAuth 2.0' : 'Connect with Zoho Books'}</span>
+            </button>
+          </div>
         </div>
 
         {/* Counters */}

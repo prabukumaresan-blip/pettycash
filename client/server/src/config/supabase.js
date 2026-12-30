@@ -1018,7 +1018,6 @@ function saveLocalData(data) {
 }
 
 const DEFAULT_COMPANY_ID = 'comp-bright-flowers';
-const DIMAH_COMPANY_ID = 'comp-dimah-al-raedah';
 const SUPER_ADMIN_EMAIL = 'kumaresan@company.com';
 
 function isSuperAdminUser(emp) {
@@ -1054,60 +1053,24 @@ function buildDefaultCompanyFromZohoConfig(zc = {}) {
   };
 }
 
-function buildDimahCompanyFromZohoConfig(zc = {}) {
-  const clientId = process.env.ZOHO_CLIENT_ID || zc.client_id || '';
-  const clientSecret = process.env.ZOHO_CLIENT_SECRET || zc.client_secret || '';
-  const refreshToken = process.env.ZOHO_REFRESH_TOKEN || zc.refresh_token || '';
-  return {
-    id: DIMAH_COMPANY_ID,
-    name: 'DIMAH AL RAEDAH TRADING LLC',
-    code: 'DAR',
-    logo_url: null,
-    currency_code: 'OMR',
-    currency_decimals: 3,
-    zoho_client_id: clientId,
-    zoho_client_secret: clientSecret,
-    zoho_redirect_uri: process.env.ZOHO_REDIRECT_URI || zc.redirect_uri || 'https://pettycash-pearl.vercel.app/api/zoho/callback',
-    zoho_access_token: zc.access_token || '',
-    zoho_refresh_token: refreshToken,
-    zoho_token_expires_at: zc.token_expires_at || null,
-    zoho_organization_id: '745487428',
-    zoho_organization_name: 'DIMAH AL RAEDAH TRADING LLC',
-    zoho_dc_region: process.env.ZOHO_DC || zc.dc_region || 'com',
-    zoho_default_expense_account_id: '',
-    zoho_default_expense_account_name: 'Other Expenses',
-    zoho_is_connected: Boolean(refreshToken && !refreshToken.includes('demo_')),
-    zoho_mock_mode: false,
-    zoho_last_sync_at: null,
-    is_active: true,
-    created_at: new Date().toISOString(),
-    updated_at: new Date().toISOString()
-  };
-}
-
 function companyToZohoConfig(comp) {
   if (!comp) return null;
   const isDefault = comp.id === DEFAULT_COMPANY_ID;
-  const sharesPrimaryOAuth = isDefault || comp.id === DIMAH_COMPANY_ID;
-  const fallbackClientId = sharesPrimaryOAuth ? (process.env.ZOHO_CLIENT_ID || initialSeedData.zoho_config.client_id || '') : '';
-  const fallbackClientSecret = sharesPrimaryOAuth ? (process.env.ZOHO_CLIENT_SECRET || initialSeedData.zoho_config.client_secret || '') : '';
-  const fallbackRefreshToken = sharesPrimaryOAuth ? (process.env.ZOHO_REFRESH_TOKEN || initialSeedData.zoho_config.refresh_token || '') : '';
-  const effectiveRefresh = comp.zoho_refresh_token || fallbackRefreshToken;
   return {
     id: comp.id,
     company_id: comp.id,
-    client_id: comp.zoho_client_id || fallbackClientId,
-    client_secret: comp.zoho_client_secret || fallbackClientSecret,
-    redirect_uri: comp.zoho_redirect_uri || (sharesPrimaryOAuth ? process.env.ZOHO_REDIRECT_URI : '') || 'https://pettycash-pearl.vercel.app/api/zoho/callback',
+    client_id: (isDefault && !comp.zoho_client_id ? process.env.ZOHO_CLIENT_ID : comp.zoho_client_id) || '',
+    client_secret: (isDefault && !comp.zoho_client_secret ? process.env.ZOHO_CLIENT_SECRET : comp.zoho_client_secret) || '',
+    redirect_uri: comp.zoho_redirect_uri || (isDefault ? process.env.ZOHO_REDIRECT_URI : '') || 'https://pettycash-pearl.vercel.app/api/zoho/callback',
     access_token: comp.zoho_access_token || '',
-    refresh_token: effectiveRefresh,
+    refresh_token: (isDefault && !comp.zoho_refresh_token ? process.env.ZOHO_REFRESH_TOKEN : comp.zoho_refresh_token) || '',
     token_expires_at: comp.zoho_token_expires_at || null,
-    organization_id: comp.zoho_organization_id || (isDefault ? (process.env.ZOHO_ORG_ID || '771750431') : (comp.id === DIMAH_COMPANY_ID ? '745487428' : '')),
+    organization_id: (isDefault && !comp.zoho_organization_id ? process.env.ZOHO_ORG_ID : comp.zoho_organization_id) || '',
     organization_name: comp.zoho_organization_name || comp.name || '',
-    dc_region: comp.zoho_dc_region || (sharesPrimaryOAuth ? process.env.ZOHO_DC : '') || 'com',
+    dc_region: comp.zoho_dc_region || (isDefault ? process.env.ZOHO_DC : '') || 'com',
     default_expense_account_id: comp.zoho_default_expense_account_id || (isDefault ? '3095712000000000460' : ''),
     default_expense_account_name: comp.zoho_default_expense_account_name || 'Other Expenses',
-    is_connected: Boolean(comp.zoho_is_connected || (sharesPrimaryOAuth && effectiveRefresh && !effectiveRefresh.includes('demo_'))),
+    is_connected: Boolean(comp.zoho_is_connected),
     mock_mode: Boolean(comp.zoho_mock_mode),
     last_sync_at: comp.zoho_last_sync_at || null
   };
@@ -1118,13 +1081,7 @@ function normalizeStoreMultiCompany(parsed) {
   let changed = false;
 
   if (!Array.isArray(parsed.companies) || parsed.companies.length === 0) {
-    parsed.companies = [
-      buildDefaultCompanyFromZohoConfig(parsed.zoho_config || {}),
-      buildDimahCompanyFromZohoConfig(parsed.zoho_config || {})
-    ];
-    changed = true;
-  } else if (!parsed.companies.some(c => c.id === DIMAH_COMPANY_ID || String(c.zoho_organization_id || '') === '745487428')) {
-    parsed.companies.push(buildDimahCompanyFromZohoConfig(parsed.zoho_config || {}));
+    parsed.companies = [buildDefaultCompanyFromZohoConfig(parsed.zoho_config || {})];
     changed = true;
   }
 

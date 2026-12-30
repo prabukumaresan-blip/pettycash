@@ -36,24 +36,15 @@ CREATE TABLE IF NOT EXISTS companies (
     updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
--- Seed default companies (Bright Flowers Trading LLC & DIMAH AL RAEDAH TRADING LLC)
+-- Seed default Bright Flowers company if absent
 INSERT INTO companies (
     id, name, code, logo_url, currency_code, currency_decimals,
-    zoho_organization_id, zoho_organization_name,
     zoho_default_expense_account_id, zoho_default_expense_account_name,
     zoho_dc_region, zoho_mock_mode, zoho_is_connected, is_active
 )
-VALUES
-(
+VALUES (
     'comp-bright-flowers', 'Bright Flowers Trading LLC', 'BFT', '/logo-192.png',
-    'OMR', 3, '771750431', 'Bright Flowers Trading LLC',
-    '3095712000000000460', 'Other Expenses',
-    'com', false, false, true
-),
-(
-    'comp-dimah-al-raedah', 'DIMAH AL RAEDAH TRADING LLC', 'DAR', NULL,
-    'OMR', 3, '745487428', 'DIMAH AL RAEDAH TRADING LLC',
-    NULL, 'Other Expenses',
+    'OMR', 3, '3095712000000000460', 'Other Expenses',
     'com', false, false, true
 )
 ON CONFLICT (id) DO NOTHING;
@@ -267,23 +258,6 @@ SET
     zoho_last_sync_at = COALESCE(z.last_sync_at, c.zoho_last_sync_at)
 FROM zoho_config z
 WHERE c.id = 'comp-bright-flowers' AND z.id = 1;
-
--- Connect DIMAH AL RAEDAH TRADING LLC (Org ID 745487428) using the same Zoho OAuth account
-UPDATE companies d
-SET
-    zoho_client_id = COALESCE(NULLIF(d.zoho_client_id, ''), b.zoho_client_id),
-    zoho_client_secret = COALESCE(NULLIF(d.zoho_client_secret, ''), b.zoho_client_secret),
-    zoho_redirect_uri = COALESCE(NULLIF(d.zoho_redirect_uri, ''), b.zoho_redirect_uri),
-    zoho_access_token = COALESCE(NULLIF(d.zoho_access_token, ''), b.zoho_access_token),
-    zoho_refresh_token = COALESCE(NULLIF(d.zoho_refresh_token, ''), b.zoho_refresh_token),
-    zoho_token_expires_at = COALESCE(d.zoho_token_expires_at, b.zoho_token_expires_at),
-    zoho_organization_id = '745487428',
-    zoho_organization_name = 'DIMAH AL RAEDAH TRADING LLC',
-    zoho_dc_region = COALESCE(NULLIF(d.zoho_dc_region, ''), b.zoho_dc_region, 'com'),
-    zoho_is_connected = COALESCE(b.zoho_is_connected, d.zoho_is_connected),
-    zoho_mock_mode = false
-FROM companies b
-WHERE d.id = 'comp-dimah-al-raedah' AND b.id = 'comp-bright-flowers';
 
 -- ------------------------------------------------------------------------------
 -- 9. PERFORMANCE INDEXES (MULTI-TENANT COMPOSITE INDEXES)
