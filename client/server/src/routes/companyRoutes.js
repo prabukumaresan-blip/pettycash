@@ -181,33 +181,19 @@ router.put('/:id', requireAuth, requireSuperAdmin, async (req, res) => {
 });
 
 // POST /api/companies/:id/upload-logo — Upload a logo image for this company (Super Admin only)
+// Persists directly as a compact base64 Data URI in companies.logo_url so it NEVER 404s on Vercel serverless
+// and works directly in Navbar, Companies Hub, and PDFKit exported statements.
 router.post('/:id/upload-logo', requireAuth, requireSuperAdmin, upload.single('logo'), async (req, res) => {
   try {
     const existing = await db.getCompanyById(req.params.id);
     if (!existing) return res.status(404).json({ success: false, error: 'Company not found' });
     if (!req.file) return res.status(400).json({ success: false, error: 'No logo image uploaded' });
 
-    const ext = path.extname(req.file.originalname) || '.png';
-    const fileName = `company_logo_${existing.id}_${Date.now()}${ext}`;
-    let logoUrl = `/uploads/${fileName}`;
+    const mimeType = req.file.mimetype && req.file.mimetype.startsWith('image/')
+      ? req.file.mimetype
+      : 'image/png';
 
-    if (isLiveSupabase && supabase) {
-      try {
-        const { data, error } = await supabase.storage
-          .from('receipts')
-          .upload(fileName, req.file.buffer, { contentType: req.file.mimetype, upsert: true });
-        if (!error && data) {
-          const { data: pub } = supabase.storage.from('receipts').getPublicUrl(fileName);
-          logoUrl = pub.publicUrl;
-        } else {
-          fs.writeFileSync(path.join(UPLOAD_DIR, fileName), req.file.buffer);
-        }
-      } catch {
-        fs.writeFileSync(path.join(UPLOAD_DIR, fileName), req.file.buffer);
-      }
-    } else {
-      fs.writeFileSync(path.join(UPLOAD_DIR, fileName), req.file.buffer);
-    }
+    const logoUrl = `data:${mimeType};base64,${req.file.buffer.toString('base64')}`;
 
     const saved = await db.saveCompany({ ...existing, logo_url: logoUrl });
     res.json({ success: true, logo_url: logoUrl, company: sanitizeCompany(saved) });

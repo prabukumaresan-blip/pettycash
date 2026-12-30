@@ -68,12 +68,51 @@ export default function CompanyModal({
     }
   };
 
-  const handleFileChange = (e) => {
+  // Resize uploaded image to a crisp <= 256x256 PNG Data URI so it persists reliably in Postgres & PDFs
+  const resizeLogoToDataUri = (file) =>
+    new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onerror = () => reject(new Error('Could not read selected image file'));
+      reader.onload = () => {
+        const img = new Image();
+        img.onerror = () => resolve(String(reader.result || ''));
+        img.onload = () => {
+          try {
+            const maxDim = 256;
+            let w = img.naturalWidth || img.width || maxDim;
+            let h = img.naturalHeight || img.height || maxDim;
+            if (w > maxDim || h > maxDim) {
+              const scale = Math.min(maxDim / w, maxDim / h);
+              w = Math.max(1, Math.round(w * scale));
+              h = Math.max(1, Math.round(h * scale));
+            }
+            const canvas = document.createElement('canvas');
+            canvas.width = w;
+            canvas.height = h;
+            const ctx = canvas.getContext('2d');
+            ctx.drawImage(img, 0, 0, w, h);
+            resolve(canvas.toDataURL('image/png'));
+          } catch {
+            resolve(String(reader.result || ''));
+          }
+        };
+        img.src = String(reader.result || '');
+      };
+      reader.readAsDataURL(file);
+    });
+
+  const handleFileChange = async (e) => {
     const file = e.target.files?.[0];
     if (!file) return;
     setLogoFile(file);
-    const objectUrl = URL.createObjectURL(file);
-    setLogoPreview(objectUrl);
+    try {
+      const dataUri = await resizeLogoToDataUri(file);
+      setLogoPreview(dataUri);
+      setLogoUrl(dataUri);
+    } catch {
+      const objectUrl = URL.createObjectURL(file);
+      setLogoPreview(objectUrl);
+    }
   };
 
   const handleSubmit = async (e) => {
@@ -117,7 +156,8 @@ export default function CompanyModal({
       }
 
       let savedCompany = res.company;
-      if (logoFile && savedCompany.id) {
+      // Only upload raw multipart file if client-side data URI resize didn't already embed it
+      if (logoFile && savedCompany.id && !String(logoUrl || '').startsWith('data:image/')) {
         const upRes = await api.uploadCompanyLogo(savedCompany.id, logoFile);
         if (upRes.success && upRes.company) {
           savedCompany = upRes.company;
@@ -297,12 +337,13 @@ export default function CompanyModal({
                 </div>
                 <input
                   type="text"
-                  value={logoUrl}
+                  value={logoUrl && logoUrl.startsWith('data:image/') ? '' : logoUrl}
                   onChange={(e) => {
+                    setLogoFile(null);
                     setLogoUrl(e.target.value);
-                    if (!logoFile) setLogoPreview(e.target.value);
+                    setLogoPreview(e.target.value);
                   }}
-                  placeholder="Or paste logo URL (optional)"
+                  placeholder={logoUrl && logoUrl.startsWith('data:image/') ? 'Embedded logo ready — paste URL to replace' : 'Or paste logo URL (optional)'}
                   className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 bg-slate-50/50 text-slate-700 text-[11px] font-mono"
                 />
               </div>

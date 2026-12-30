@@ -26,7 +26,12 @@ export default function Navbar({
 }) {
   const [installPrompt, setInstallPrompt] = useState(null);
   const [isSwitcherOpen, setIsSwitcherOpen] = useState(false);
+  const [brokenLogoIds, setBrokenLogoIds] = useState(new Set());
   const switcherRef = useRef(null);
+
+  useEffect(() => {
+    setBrokenLogoIds(new Set());
+  }, [activeCompany?.logo_url, companies]);
 
   useEffect(() => {
     const handleBeforeInstallPrompt = (e) => {
@@ -84,8 +89,13 @@ export default function Navbar({
               onClick={() => (isSuperAdmin ? setIsSwitcherOpen((o) => !o) : setActiveTab('dashboard'))}
             >
               <div className="w-9 h-9 rounded-lg bg-white border border-slate-200 p-1 flex items-center justify-center shadow-2xs shrink-0 overflow-hidden">
-                {companyLogo ? (
-                  <img src={companyLogo} alt={companyName} className="w-full h-full object-contain" />
+                {companyLogo && !brokenLogoIds.has(activeCompany?.id || 'default') ? (
+                  <img
+                    src={companyLogo}
+                    alt={companyName}
+                    onError={() => setBrokenLogoIds((prev) => new Set(prev).add(activeCompany?.id || 'default'))}
+                    className="w-full h-full object-contain"
+                  />
                 ) : (
                   <span className="font-mono font-bold text-xs text-slate-800">{companyCode}</span>
                 )}
@@ -148,8 +158,13 @@ export default function Navbar({
                       >
                         <div className="flex items-center space-x-2.5 min-w-0">
                           <div className="w-7 h-7 rounded-lg border border-slate-200 bg-white p-0.5 flex items-center justify-center shrink-0 overflow-hidden">
-                            {comp.logo_url ? (
-                              <img src={comp.logo_url} alt={comp.name} className="w-full h-full object-contain" />
+                            {comp.logo_url && !brokenLogoIds.has(comp.id) ? (
+                              <img
+                                src={comp.logo_url}
+                                alt={comp.name}
+                                onError={() => setBrokenLogoIds((prev) => new Set(prev).add(comp.id))}
+                                className="w-full h-full object-contain"
+                              />
                             ) : (
                               <span className="text-[10px] font-mono font-bold text-slate-700">{comp.code || 'CO'}</span>
                             )}

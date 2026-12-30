@@ -26,14 +26,30 @@ async function resolveReportCompany(req, payload = {}) {
   };
 }
 
-// Resolve a readable local logo file path for PDFKit if available
-function resolveLocalLogoPath(company) {
-  if (company?.logo_url && company.logo_url.startsWith('/uploads/')) {
-    const fileName = path.basename(company.logo_url);
+// Resolve a readable logo source (Buffer or local file path) for PDFKit
+async function resolvePdfLogoSource(company) {
+  const url = company?.logo_url || '';
+  if (url.startsWith('data:image/')) {
+    const match = url.match(/^data:image\/(png|jpeg|jpg);base64,(.+)$/i);
+    if (match && match[2]) {
+      return Buffer.from(match[2], 'base64');
+    }
+  }
+  if (url.startsWith('http://') || url.startsWith('https://')) {
+    try {
+      const resp = await fetch(url, { signal: AbortSignal.timeout(4000) });
+      if (resp.ok) {
+        const arr = await resp.arrayBuffer();
+        return Buffer.from(arr);
+      }
+    } catch {}
+  }
+  if (url.startsWith('/uploads/')) {
+    const fileName = path.basename(url);
     const uploadCandidate = path.join(UPLOAD_DIR, fileName);
     if (fs.existsSync(uploadCandidate)) return uploadCandidate;
   }
-  if (!company?.id || company.id === DEFAULT_COMPANY_ID || company.logo_url === '/logo-192.png') {
+  if (!company?.id || company.id === DEFAULT_COMPANY_ID || url === '/logo-192.png') {
     const defaultLogo = path.join(__dirname, '../assets/logo.png');
     if (fs.existsSync(defaultLogo)) return defaultLogo;
   }
@@ -352,11 +368,11 @@ const handlePdfExport = async (req, res) => {
     });
 
     // Dynamic Company Header Branding with Logo
-    const logoPath = resolveLocalLogoPath(company);
+    const logoSource = await resolvePdfLogoSource(company);
     let logoRendered = false;
-    if (logoPath) {
+    if (logoSource) {
       try {
-        doc.image(logoPath, 40, 24, { fit: [52, 52] });
+        doc.image(logoSource, 40, 24, { fit: [52, 52] });
         logoRendered = true;
       } catch (err) {
         console.warn('Could not render company logo in PDF:', err.message);

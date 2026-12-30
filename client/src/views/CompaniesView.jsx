@@ -23,6 +23,7 @@ export default function CompaniesView({
   onRefresh
 }) {
   const [isRefreshing, setIsRefreshing] = useState(false);
+  const [brokenLogoIds, setBrokenLogoIds] = useState(new Set());
 
   const handleRefresh = async () => {
     if (!onRefresh) return;
@@ -128,8 +129,13 @@ export default function CompaniesView({
                 <div className="flex items-start justify-between gap-2">
                   <div className="flex items-center space-x-3 min-w-0">
                     <div className="w-11 h-11 rounded-xl border border-slate-200 bg-slate-50 p-1.5 flex items-center justify-center shrink-0 overflow-hidden">
-                      {comp.logo_url ? (
-                        <img src={comp.logo_url} alt={comp.name} className="w-full h-full object-contain" />
+                      {comp.logo_url && !brokenLogoIds.has(comp.id) ? (
+                        <img
+                          src={comp.logo_url}
+                          alt={comp.name}
+                          onError={() => setBrokenLogoIds((prev) => new Set(prev).add(comp.id))}
+                          className="w-full h-full object-contain"
+                        />
                       ) : (
                         <span className="font-mono font-bold text-xs text-slate-700">{code}</span>
                       )}
