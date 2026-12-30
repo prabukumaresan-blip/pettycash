@@ -5,11 +5,13 @@ import OfflineBanner from './components/OfflineBanner';
 import LogExpenseModal from './components/LogExpenseModal';
 import ExportSyncModal from './components/ExportSyncModal';
 import EmployeeModal from './components/EmployeeModal';
+import CompanyModal from './components/CompanyModal';
 import ReceiptViewerModal from './components/ReceiptViewerModal';
 import DashboardView from './views/DashboardView';
 import ReportsView from './views/ReportsView';
 import EmployeesView from './views/EmployeesView';
 import ZohoSettingsView from './views/ZohoSettingsView';
+import CompaniesView from './views/CompaniesView';
 import LoginView from './views/LoginView';
 import { api } from './utils/api';
 
@@ -17,6 +19,10 @@ export default function App() {
   // Authentication & Active User
   const [currentUser, setCurrentUser] = useState(null);
   const [isAuthChecking, setIsAuthChecking] = useState(true);
+
+  // Multi-Company State
+  const [companies, setCompanies] = useState([]);
+  const [activeCompany, setActiveCompany] = useState(null);
 
   const [activeTab, setActiveTab] = useState('dashboard');
   const [employees, setEmployees] = useState([]);
@@ -39,6 +45,8 @@ export default function App() {
   const [editingExpense, setEditingExpense] = useState(null);
   const [isEmployeeModalOpen, setIsEmployeeModalOpen] = useState(false);
   const [editingEmployee, setEditingEmployee] = useState(null);
+  const [isCompanyModalOpen, setIsCompanyModalOpen] = useState(false);
+  const [editingCompany, setEditingCompany] = useState(null);
   const [activeReceipt, setActiveReceipt] = useState(null); // { url, fileName }
 
   // Centralized Export & Zoho Sync Modal
@@ -57,8 +65,25 @@ export default function App() {
     setTimeout(() => setToastMessage(null), 4500);
   }, []);
 
-  // Check existing session on launch
+  // Check existing session + OAuth callback query params on launch
   useEffect(() => {
+    if (typeof window !== 'undefined') {
+      const urlParams = new URLSearchParams(window.location.search);
+      const cbCompanyId = urlParams.get('company_id');
+      if (cbCompanyId) {
+        api.setActiveCompanyId(cbCompanyId);
+      }
+      if (urlParams.get('zoho_connected') === 'true') {
+        showToast('Connected to Zoho Books! Reference data synced (drafts remain local until exported).', 'success');
+        setActiveTab('settings');
+        window.history.replaceState({}, document.title, window.location.pathname);
+      } else if (urlParams.get('zoho_error')) {
+        showToast('Zoho OAuth Error: ' + urlParams.get('zoho_error'), 'error');
+        setActiveTab('settings');
+        window.history.replaceState({}, document.title, window.location.pathname);
+      }
+    }
+
     const stored = api.getStoredUser();
     if (stored) {
       api.getMe()
@@ -66,6 +91,12 @@ export default function App() {
           if (res.success && res.user && api.getStoredUser()) {
             setCurrentUser(res.user);
             setCurrentEmployee(res.user);
+            const list = res.companies || (res.company ? [res.company] : []);
+            setCompanies(list);
+            const activeId = api.getActiveCompanyId();
+            const chosen = list.find((c) => c.id === activeId) || res.company || list[0] || null;
+            setActiveCompany(chosen);
+            if (chosen?.id) api.setActiveCompanyId(chosen.id);
           } else {
             api.logout();
             setCurrentUser(null);
@@ -84,28 +115,35 @@ export default function App() {
     } else {
       setIsAuthChecking(false);
     }
-
-    // Check OAuth callback query params
-    if (typeof window !== 'undefined') {
-      const urlParams = new URLSearchParams(window.location.search);
-      if (urlParams.get('zoho_connected') === 'true') {
-        showToast('Connected to Zoho Books! Reference data synced (drafts remain local until exported).', 'success');
-        window.history.replaceState({}, document.title, window.location.pathname);
-      } else if (urlParams.get('zoho_error')) {
-        showToast('Zoho OAuth Error: ' + urlParams.get('zoho_error'), 'error');
-        window.history.replaceState({}, document.title, window.location.pathname);
-      }
-    }
   }, [showToast]);
 
-  // Load all server-authoritative data
+  // Load company list (for Super Admin stats & switcher)
+  const loadCompaniesList = useCallback(async (userOverride = null) => {
+    const user = userOverride || currentUser || api.getStoredUser();
+    if (!user) return;
+    try {
+      const res = await api.getCompanies(Boolean(user.is_super_admin));
+      if (res.success && Array.isArray(res.companies)) {
+        setCompanies(res.companies);
+        const currentId = api.getActiveCompanyId();
+        const found = res.companies.find((c) => c.id === currentId) || res.companies[0] || null;
+        if (found) {
+          setActiveCompany(found);
+          if (found.id !== currentId) api.setActiveCompanyId(found.id);
+        }
+      }
+    } catch {}
+  }, [currentUser]);
+
+  // Load all server-authoritative data for the currently active company
   const loadAllData = useCallback(async (userOverride = null) => {
     const stored = api.getStoredUser();
     const user = userOverride || currentUser || stored;
     if (!user || !stored) return;
 
     try {
-      const [empRes, expRes, zRes, coaRes, projRes] = await Promise.allSettled([
+      const [compRes, empRes, expRes, zRes, coaRes, projRes] = await Promise.allSettled([
+        api.getCompanies(Boolean(user.is_super_admin)),
         api.getEmployees(),
         api.getExpenses(),
         api.getZohoStatus(),
@@ -115,11 +153,23 @@ export default function App() {
 
       if (!api.getStoredUser()) return;
 
+      if (compRes.status === 'fulfilled' && compRes.value?.success && Array.isArray(compRes.value.companies)) {
+        setCompanies(compRes.value.companies);
+        const activeId = api.getActiveCompanyId();
+        const matchedComp =
+          compRes.value.companies.find((c) => c.id === activeId) ||
+          compRes.value.companies[0] ||
+          null;
+        if (matchedComp) {
+          setActiveCompany(matchedComp);
+        }
+      }
+
       if (empRes.status === 'fulfilled' && empRes.value?.success && empRes.value.employees) {
         setEmployees(empRes.value.employees);
         const self = empRes.value.employees.find(
           (e) => e.id === user.id || (e.email && e.email.toLowerCase() === user.email?.toLowerCase())
-        ) || user;
+        ) || empRes.value.employees[0] || user;
         setCurrentEmployee(self);
         try {
           const currentStored = api.getStoredUser();
@@ -150,7 +200,29 @@ export default function App() {
     }
   }, [currentUser]);
 
-  // Upload offline drafts to server (as local drafts — NOT synced to Zoho Books)
+  // Switch active company (Super Admin only)
+  const handleSwitchCompany = useCallback(async (companyId, nextTab = null) => {
+    if (!currentUser?.is_super_admin) return;
+    const target = companies.find((c) => c.id === companyId);
+    api.setActiveCompanyId(companyId);
+    if (target) setActiveCompany(target);
+
+    // Clear previous company's transient view data immediately to prevent cross-company flash
+    setEmployees([]);
+    setExpenses([]);
+    setZohoStatus(null);
+    setZohoAccounts([]);
+    setCategories([]);
+    setProjects([]);
+    if (nextTab) setActiveTab(nextTab);
+
+    if (target) {
+      showToast(`Switched to ${target.name} (${target.currency_code || 'OMR'})`, 'info');
+    }
+    await loadAllData(currentUser);
+  }, [currentUser, companies, loadAllData, showToast]);
+
+  // Upload offline drafts to server
   const handleSyncOfflineQueue = useCallback(async () => {
     setIsSyncingOffline(true);
     try {
@@ -195,17 +267,20 @@ export default function App() {
     }
   }, [currentUser, loadAllData]);
 
-  // Safety: reset restricted tabs if non-admin
+  // Safety: reset restricted tabs if user lacks privileges
   useEffect(() => {
-    if (currentUser && currentUser.role === 'employee') {
-      if (activeTab === 'employees' || activeTab === 'settings') {
-        setActiveTab('dashboard');
-      }
+    if (!currentUser) return;
+    const isAdminUser = currentUser.role === 'admin' || currentUser.is_super_admin;
+    if (!isAdminUser && (activeTab === 'employees' || activeTab === 'settings')) {
+      setActiveTab('dashboard');
+    }
+    if (!currentUser.is_super_admin && activeTab === 'companies') {
+      setActiveTab('dashboard');
     }
   }, [currentUser, activeTab]);
 
   // Handle Login Success
-  const handleLoginSuccess = async (user) => {
+  const handleLoginSuccess = async (user, company = null, companyList = []) => {
     setEmployees([]);
     setExpenses([]);
     setZohoAccounts([]);
@@ -214,6 +289,12 @@ export default function App() {
     setZohoStatus(null);
     setCurrentUser(user);
     setCurrentEmployee(user);
+    if (companyList?.length) setCompanies(companyList);
+    else if (company) setCompanies([company]);
+    if (company) {
+      setActiveCompany(company);
+      api.setActiveCompanyId(company.id);
+    }
     setActiveTab('dashboard');
     showToast(`Welcome back, ${user.name}!`);
     loadAllData(user);
@@ -224,6 +305,8 @@ export default function App() {
     api.logout();
     setCurrentUser(null);
     setCurrentEmployee(null);
+    setActiveCompany(null);
+    setCompanies([]);
     setEmployees([]);
     setExpenses([]);
     setZohoStatus(null);
@@ -234,13 +317,13 @@ export default function App() {
     showToast('Signed out successfully.');
   };
 
-  // Refresh Read-Only Zoho Reference Data (Accounts, Projects, Live Zoho Balances — NEVER pushes drafts!)
+  // Refresh Read-Only Zoho Reference Data for active company
   const handleRefreshZohoReference = async () => {
     setIsSyncingRefData(true);
     try {
       const res = await api.triggerZohoSync();
       if (res.success) {
-        showToast('Refreshed Zoho Accounts, Projects & live balances (drafts untouched).');
+        showToast(`Refreshed ${activeCompany?.name || 'company'} Zoho Accounts, Projects & live balances.`);
         await loadAllData();
       } else {
         showToast(res.error || 'Could not refresh Zoho reference data', 'error');
@@ -311,29 +394,6 @@ export default function App() {
     }
   };
 
-  // Stage / Unstage expenses for Export (LOCAL ONLY)
-  const handleUpdateExpenseReportStatus = async (expenseIds, addedToReport) => {
-    if (!Array.isArray(expenseIds) || expenseIds.length === 0) return false;
-    try {
-      const res = await api.updateExpensesReportStatus(expenseIds, addedToReport);
-      if (res.success) {
-        showToast(
-          addedToReport
-            ? `Staged ${res.updated_count} expense(s) for export (not yet synced to Zoho).`
-            : `Moved ${res.updated_count} expense(s) back to drafts.`
-        );
-        await loadAllData();
-        return true;
-      } else {
-        showToast(res.error || 'Failed to update export staging', 'error');
-        return false;
-      }
-    } catch (err) {
-      showToast('Staging error: ' + err.message, 'error');
-      return false;
-    }
-  };
-
   // Open Centralized Export & Zoho Sync Modal
   const handleOpenExportModal = (targetExpenses = [], defaultFormat = 'pdf', reportId = null) => {
     if (!Array.isArray(targetExpenses) || targetExpenses.length === 0) {
@@ -348,7 +408,6 @@ export default function App() {
     });
   };
 
-  // Called when Export & Sync finishes inside ExportSyncModal
   const handleExportSyncComplete = async (result) => {
     await loadAllData();
     if (result?.success) {
@@ -371,8 +430,8 @@ export default function App() {
 
   // Recall / Unlock Exported Expense
   const handleRequestExpenseRecall = async (expense) => {
-    const isAdmin = currentUser?.role === 'admin';
-    if (isAdmin) {
+    const isAdminUser = currentUser?.role === 'admin' || currentUser?.is_super_admin;
+    if (isAdminUser) {
       if (!window.confirm(`Unlock "${expense.description}" from the exported archive? If edited, changes will update Zoho Books on next export.`)) {
         return;
       }
@@ -407,35 +466,7 @@ export default function App() {
     }
   };
 
-  const handleApproveExpenseRecall = async (id) => {
-    try {
-      const res = await api.approveExpenseRecall(id);
-      if (res.success) {
-        showToast(res.message || 'Recall approved — expense unlocked.', 'success');
-        await loadAllData();
-      } else {
-        showToast(res.error || 'Failed to approve recall', 'error');
-      }
-    } catch (err) {
-      showToast('Approval error: ' + err.message, 'error');
-    }
-  };
-
-  const handleRejectExpenseRecall = async (id) => {
-    try {
-      const res = await api.rejectExpenseRecall(id);
-      if (res.success) {
-        showToast('Recall request rejected.', 'info');
-        await loadAllData();
-      } else {
-        showToast(res.error || 'Failed to reject recall', 'error');
-      }
-    } catch (err) {
-      showToast('Rejection error: ' + err.message, 'error');
-    }
-  };
-
-  // Employee CRUD (Admin only)
+  // Employee CRUD (Admin / Super Admin)
   const handleSaveEmployee = async (employeeData) => {
     const res = await api.saveEmployee(employeeData);
     if (res.success) {
@@ -457,6 +488,8 @@ export default function App() {
       if (res.success) {
         showToast(isHardDelete ? 'Employee permanently deleted' : 'Employee deactivated');
         await loadAllData();
+      } else {
+        showToast(res.error || 'Failed to remove employee', 'error');
       }
     } catch (err) {
       showToast('Error: ' + err.message, 'error');
@@ -475,15 +508,49 @@ export default function App() {
     }
   };
 
+  // Company CRUD (Super Admin only)
+  const handleCompanySaved = async (savedCompany, isNew) => {
+    showToast(isNew ? `Company "${savedCompany.name}" created! Configure Zoho Books next.` : `Company "${savedCompany.name}" updated.`);
+    await loadCompaniesList();
+    if (isNew && savedCompany?.id) {
+      await handleSwitchCompany(savedCompany.id, 'settings');
+    } else if (activeCompany?.id === savedCompany?.id) {
+      setActiveCompany(savedCompany);
+      await loadAllData();
+    }
+  };
+
+  const handleDeleteCompany = async (comp) => {
+    const isHard = comp.is_active === false;
+    const msg = isHard
+      ? `Permanently delete "${comp.name}"? Only allowed if no staff or expenses remain.`
+      : `Deactivate "${comp.name}"? Staff in this company will not be able to sign in while archived.`;
+    if (!window.confirm(msg)) return;
+    try {
+      const res = await api.deleteCompany(comp.id, isHard);
+      if (res.success) {
+        showToast(res.message || 'Company updated');
+        if (activeCompany?.id === comp.id) {
+          api.setActiveCompanyId('comp-bright-flowers');
+        }
+        await loadAllData();
+      } else {
+        showToast(res.error || 'Could not remove company', 'error');
+      }
+    } catch (err) {
+      showToast('Error: ' + err.message, 'error');
+    }
+  };
+
   // Auth loading splash
   if (isAuthChecking) {
     return (
       <div className="min-h-screen bg-slate-950 flex flex-col items-center justify-center text-white">
-        <div className="w-20 h-20 rounded-3xl bg-white/95 p-3 flex items-center justify-center shadow-2xl shadow-blue-500/20 mb-6">
-          <img src="/logo-192.png" alt="Bright Flowers" className="w-full h-full object-contain animate-pulse" />
+        <div className="w-16 h-16 rounded-2xl bg-white/95 p-2.5 flex items-center justify-center shadow-2xl shadow-blue-500/20 mb-5">
+          <img src="/logo-192.png" alt="PettyCash Pro" className="w-full h-full object-contain animate-pulse" />
         </div>
-        <div className="w-8 h-8 border-3 border-blue-500/30 border-t-blue-500 rounded-full animate-spin mb-3"></div>
-        <div className="text-sm font-semibold text-slate-300">Loading Bright Flowers Petty Cash...</div>
+        <div className="w-7 h-7 border-2 border-blue-500/30 border-t-blue-500 rounded-full animate-spin mb-3"></div>
+        <div className="text-sm font-semibold text-slate-300">Loading PettyCash Pro...</div>
       </div>
     );
   }
@@ -492,7 +559,8 @@ export default function App() {
     return <LoginView onLoginSuccess={handleLoginSuccess} />;
   }
 
-  const isAdmin = currentUser.role === 'admin';
+  const isSuperAdmin = Boolean(currentUser.is_super_admin);
+  const isAdmin = currentUser.role === 'admin' || isSuperAdmin;
 
   return (
     <div className="min-h-screen bg-slate-50 flex flex-col font-sans pb-20 md:pb-8">
@@ -504,6 +572,9 @@ export default function App() {
 
       <Navbar
         currentUser={currentUser}
+        activeCompany={activeCompany}
+        companies={companies}
+        onSwitchCompany={handleSwitchCompany}
         onLogout={handleLogout}
         zohoStatus={zohoStatus}
         isOnline={isOnline}
@@ -519,6 +590,7 @@ export default function App() {
           <DashboardView
             currentEmployee={currentEmployee || currentUser}
             currentUser={currentUser}
+            activeCompany={activeCompany}
             employees={employees}
             expenses={expenses}
             zohoStatus={zohoStatus}
@@ -542,6 +614,7 @@ export default function App() {
             expenses={expenses}
             employees={employees}
             currentUser={currentUser}
+            activeCompany={activeCompany}
             onRequestRecall={handleRequestExpenseRecall}
             onViewReceipt={(url, fileName) => setActiveReceipt({ url, fileName })}
           />
@@ -550,6 +623,7 @@ export default function App() {
         {isAdmin && activeTab === 'employees' && (
           <EmployeesView
             employees={employees}
+            activeCompany={activeCompany}
             onOpenEmployeeModal={(emp) => {
               setEditingEmployee(emp);
               setIsEmployeeModalOpen(true);
@@ -563,9 +637,24 @@ export default function App() {
         {isAdmin && activeTab === 'settings' && (
           <ZohoSettingsView
             zohoStatus={zohoStatus}
+            activeCompany={activeCompany}
             onRefreshZohoStatus={loadAllData}
             onSyncNow={handleRefreshZohoReference}
             isSyncing={isSyncingRefData}
+          />
+        )}
+
+        {isSuperAdmin && activeTab === 'companies' && (
+          <CompaniesView
+            companies={companies}
+            activeCompany={activeCompany}
+            onSelectCompany={(companyId, nextTab) => handleSwitchCompany(companyId, nextTab)}
+            onOpenCompanyModal={(comp) => {
+              setEditingCompany(comp);
+              setIsCompanyModalOpen(true);
+            }}
+            onDeleteCompany={handleDeleteCompany}
+            onRefresh={() => loadCompaniesList()}
           />
         )}
       </main>
@@ -592,6 +681,7 @@ export default function App() {
         }}
         currentEmployee={modalTargetEmployee || currentEmployee || currentUser}
         currentUser={currentUser}
+        activeCompany={activeCompany}
         employees={employees}
         categories={categories}
         projects={projects}
@@ -604,6 +694,7 @@ export default function App() {
         isOpen={exportModalState.isOpen}
         expenses={exportModalState.expenses}
         employees={employees}
+        activeCompany={activeCompany}
         zohoStatus={zohoStatus}
         defaultFormat={exportModalState.defaultFormat}
         defaultReportId={exportModalState.reportId}
@@ -612,7 +703,7 @@ export default function App() {
         onGoToExportCenter={() => setActiveTab('reports')}
       />
 
-      {/* Employee Management Modal (Admin only) */}
+      {/* Employee Management Modal (Admin / Super Admin) */}
       {isAdmin && (
         <EmployeeModal
           isOpen={isEmployeeModalOpen}
@@ -621,9 +712,23 @@ export default function App() {
             setEditingEmployee(null);
           }}
           employee={editingEmployee}
+          activeCompany={activeCompany}
           projects={projects}
           zohoAccounts={zohoAccounts}
           onSaveEmployee={handleSaveEmployee}
+        />
+      )}
+
+      {/* Company Create / Edit Modal (Super Admin only) */}
+      {isSuperAdmin && (
+        <CompanyModal
+          isOpen={isCompanyModalOpen}
+          onClose={() => {
+            setIsCompanyModalOpen(false);
+            setEditingCompany(null);
+          }}
+          company={editingCompany}
+          onSaved={handleCompanySaved}
         />
       )}
 

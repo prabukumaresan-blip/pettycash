@@ -1,37 +1,31 @@
-const { db } = require('../config/supabase');
+const { db, DEFAULT_COMPANY_ID } = require('../config/supabase');
 const zohoBooksService = require('./zohoBooksService');
 
 /**
- * SyncService — Export-Gated Zoho Books Synchronization Architecture
- *
- * Core Rules:
- * 1. Draft / unexported expenses NEVER sync to Zoho Books automatically (no background cron pushing drafts).
- * 2. syncReferenceData() ONLY pulls read-only reference metadata from Zoho Books:
- *    Chart of Accounts, Projects, Contacts, and Live Zoho Closing Balances.
- * 3. syncExpensesForExport() is the SINGLE gateway that writes expenses to Zoho Books,
- *    executed exclusively when the user exports expenses into an official statement.
+ * SyncService — Multi-Company Export-Gated Zoho Books Synchronization
+ * Every operation is strictly scoped by companyId so different companies
+ * sync independently with their own Zoho Books accounts/organizations.
  */
 class SyncService {
   constructor() {
-    this.isSyncingRefData = false;
+    this.syncingRefDataCompanies = new Set();
     this.activeExportIds = new Set();
   }
 
   init() {
-    // Intentionally NO background cron pushing draft expenses or pulling Zoho expenses.
-    // All expense synchronization is strictly export-gated.
-    console.log('✅ Export-Gated Zoho Books Sync active (expenses sync strictly at export time)');
+    console.log('✅ Multi-Company Export-Gated Zoho Books Sync active');
   }
 
-  // Refresh read-only Zoho Books reference data (Chart of Accounts, Projects, Contacts, Live Zoho Balances)
-  // NEVER pushes unexported expenses and NEVER overwrites/deletes local draft expenses.
-  async syncReferenceData() {
-    if (this.isSyncingRefData) {
-      return { in_progress: true, message: 'Reference data sync already in progress' };
+  // Refresh read-only Zoho Books reference data for ONE company (never pushes draft expenses!)
+  async syncReferenceData(companyId = DEFAULT_COMPANY_ID) {
+    const cid = companyId || DEFAULT_COMPANY_ID;
+    if (this.syncingRefDataCompanies.has(cid)) {
+      return { in_progress: true, company_id: cid, message: 'Reference data sync already in progress for this company' };
     }
 
-    this.isSyncingRefData = true;
+    this.syncingRefDataCompanies.add(cid);
     const summary = {
+      company_id: cid,
       started_at: new Date().toISOString(),
       mode: 'export_gated_reference_only',
       coa_synced: 0,
@@ -41,86 +35,77 @@ class SyncService {
     };
 
     try {
-      // 1. Sync Chart of Accounts & Live Employee Zoho Closing Balances
       try {
-        const accounts = await zohoBooksService.syncChartOfAccounts();
+        const accounts = await zohoBooksService.syncChartOfAccounts(cid);
         summary.coa_synced = accounts.length;
       } catch (err) {
         summary.errors.push(`Chart of Accounts: ${err.message}`);
       }
 
-      // 2. Sync Active Zoho Projects
       try {
-        const projects = await zohoBooksService.syncProjects();
+        const projects = await zohoBooksService.syncProjects(cid);
         summary.projects_synced = projects.length;
       } catch (err) {
         summary.errors.push(`Projects: ${err.message}`);
       }
 
-      // 3. Sync Contacts (Customers & Vendors)
       try {
-        const contacts = await zohoBooksService.syncContacts();
+        const contacts = await zohoBooksService.syncContacts(cid);
         summary.contacts_synced = contacts.length;
       } catch (err) {
         summary.errors.push(`Contacts: ${err.message}`);
       }
 
-      await db.updateZohoConfig({ last_sync_at: new Date().toISOString() });
-      await db.addSyncLog('reference_sync', summary.errors.length ? 'warning' : 'success', summary);
+      await db.updateZohoConfig({ last_sync_at: new Date().toISOString() }, cid);
+      await db.addSyncLog('reference_sync', summary.errors.length ? 'warning' : 'success', summary, null, cid);
     } catch (err) {
       summary.errors.push(`General: ${err.message}`);
-      await db.addSyncLog('reference_sync', 'failure', summary, err.message);
+      await db.addSyncLog('reference_sync', 'failure', summary, err.message, cid);
     } finally {
-      this.isSyncingRefData = false;
+      this.syncingRefDataCompanies.delete(cid);
       summary.completed_at = new Date().toISOString();
     }
 
     return summary;
   }
 
-  // Backward-compatible alias (strictly reference-data only — never pushes unexported expenses)
-  async runFullSync() {
-    return this.syncReferenceData();
+  async runFullSync(companyId = DEFAULT_COMPANY_ID) {
+    return this.syncReferenceData(companyId);
   }
 
-  // Generate a consistent, human-readable Report File ID for an export batch
-  generateReportId(expenses = [], explicitReportId = null) {
+  generateReportId(company, expenses = [], explicitReportId = null) {
     if (explicitReportId) return explicitReportId;
     const now = new Date();
     const dateStamp = now.toISOString().substring(0, 10).replace(/-/g, '');
     const timeStamp = now.toISOString().substring(11, 16).replace(':', '');
+    const compTag = (company?.code || 'REP').replace(/[^a-zA-Z0-9]/g, '').toUpperCase().slice(0, 5) || 'REP';
     const uniqueEmps = [...new Set(expenses.map(e => e.employee_name).filter(Boolean))];
     const empTag = uniqueEmps.length === 1
       ? uniqueEmps[0].replace(/[^a-zA-Z0-9]/g, '').toUpperCase().slice(0, 8) || 'STAFF'
       : 'BATCH';
-    return `REP-${empTag}-${dateStamp}-${timeStamp}`;
+    return `REP-${compTag}-${empTag}-${dateStamp}-${timeStamp}`;
   }
 
-  /**
-   * Export-Gated Zoho Sync:
-   * Syncs the specified expenses to Zoho Books and locks them as exported.
-   * - Already-synced expenses (with zoho_journal_id & sync_status === 'synced') are NEVER duplicated.
-   * - Recalled & edited expenses (with zoho_journal_id & sync_status !== 'synced') UPDATE Zoho via PUT.
-   * - New local drafts (no zoho_journal_id) CREATE in Zoho via POST.
-   * - Any expense that fails to sync remains UNEXPORTED (is_exported = false, sync_status = 'failed')
-   *   so the user can inspect the exact error, fix it, and retry cleanly.
-   */
-  async syncExpensesForExport(expenseIds = [], options = {}) {
+  // Export-Gated Zoho Sync strictly scoped to companyId
+  async syncExpensesForExport(companyId, expenseIds = [], options = {}) {
+    const cid = companyId || DEFAULT_COMPANY_ID;
     if (!Array.isArray(expenseIds) || expenseIds.length === 0) {
       throw new Error('At least one expense ID is required to export and sync.');
     }
 
     const { user = null, reportId: requestedReportId = null } = options;
-
-    // Resolve target expenses from DB
-    const matched = await db.getExpensesByIds(expenseIds);
-    if (matched.length === 0) {
-      throw new Error('No matching expenses found to export.');
+    const company = await db.getCompanyById(cid);
+    if (!company) {
+      throw new Error(`Company ${cid} not found.`);
     }
 
-    // Enforce employee access control
+    const matched = await db.getExpensesByIds(expenseIds, cid);
+    if (matched.length === 0) {
+      throw new Error('No matching expenses found in this company to export.');
+    }
+
     const targetExpenses = matched.filter(exp => {
-      if (user && user.role === 'employee') {
+      if (user && !user.is_super_admin && user.role === 'employee') {
         return exp.employee_id === user.id ||
           (user.name && exp.employee_name && user.name.toLowerCase().trim() === exp.employee_name.toLowerCase().trim());
       }
@@ -131,7 +116,6 @@ class SyncService {
       throw new Error('You do not have permission to export the selected expenses.');
     }
 
-    // Prevent concurrent double-export on the same expense IDs
     const alreadyInFlight = targetExpenses.filter(e => this.activeExportIds.has(String(e.id)));
     if (alreadyInFlight.length > 0) {
       throw new Error('An export & Zoho sync is already in progress for one or more of these expenses. Please wait.');
@@ -140,7 +124,7 @@ class SyncService {
     targetExpenses.forEach(e => this.activeExportIds.add(String(e.id)));
 
     const now = new Date().toISOString();
-    const batchReportId = this.generateReportId(targetExpenses, requestedReportId);
+    const batchReportId = this.generateReportId(company, targetExpenses, requestedReportId);
 
     const synced = [];
     const updated = [];
@@ -163,25 +147,22 @@ class SyncService {
           let outcome = 'synced';
 
           if (exp.zoho_journal_id && exp.sync_status === 'synced') {
-            // Idempotency: already synced to Zoho Books — do NOT duplicate!
             zohoResult = {
               zoho_journal_id: exp.zoho_journal_id,
               zoho_journal_number: exp.zoho_journal_number || 'N/A'
             };
             outcome = 'already_synced';
           } else if (exp.zoho_journal_id && exp.sync_status !== 'synced') {
-            // Recalled & edited locally — update existing Zoho Books entry
-            zohoResult = await zohoBooksService.updateExpenseJournal(exp, employee);
+            zohoResult = await zohoBooksService.updateExpenseJournal(cid, exp, employee);
             outcome = 'updated';
           } else {
-            // Local draft — push to Zoho Books for the first time at export!
-            zohoResult = await zohoBooksService.createExpenseJournal(exp, employee);
+            zohoResult = await zohoBooksService.createExpenseJournal(cid, exp, employee);
             outcome = 'synced';
           }
 
-          // Persist synced + exported state immediately per item so partial batches never duplicate on retry
           const saved = await db.saveExpense({
             ...exp,
+            company_id: cid,
             paid_through_account_id: employee.petty_cash_account_id || exp.paid_through_account_id,
             paid_through_account_name: employee.petty_cash_account_name || exp.paid_through_account_name,
             zoho_journal_id: zohoResult.zoho_journal_id,
@@ -213,16 +194,14 @@ class SyncService {
           else if (outcome === 'updated') updated.push(itemSummary);
           else synced.push(itemSummary);
 
-          // Respect Zoho Books rate limits between write calls
           if (outcome !== 'already_synced') {
             await new Promise(r => setTimeout(r, 120));
           }
         } catch (itemErr) {
-          console.error(`❌ Export sync failed for expense ${exp.id}:`, itemErr.message);
-
-          // Keep failed expense UNEXPORTED so the user can fix it and retry cleanly
+          console.error(`❌ Export sync failed for ${cid}/${exp.id}:`, itemErr.message);
           await db.saveExpense({
             ...exp,
+            company_id: cid,
             sync_status: 'failed',
             sync_error: itemErr.message,
             is_exported: false,
@@ -240,13 +219,13 @@ class SyncService {
         }
       }
 
-      // Refresh official Zoho closing balance once per affected employee
+      // Refresh live Zoho balance once per affected employee in this company
       const employeeBalances = {};
       for (const empId of affectedEmployeeIds) {
         try {
           const emp = await db.getEmployeeById(empId);
           if (emp && emp.petty_cash_account_id) {
-            const liveBal = await zohoBooksService.getPettyCashBalance(emp.petty_cash_account_id, true);
+            const liveBal = await zohoBooksService.getPettyCashBalance(cid, emp.petty_cash_account_id, true);
             if (typeof liveBal === 'number') {
               await db.updateEmployeeZohoBalance(emp.id, liveBal);
             }
@@ -260,9 +239,7 @@ class SyncService {
               current_balance: refreshedEmp.current_balance
             };
           }
-        } catch (balErr) {
-          console.warn(`Notice refreshing Zoho balance for ${empId}:`, balErr.message);
-        }
+        } catch {}
       }
 
       const logStatus = failed.length === 0 ? 'success' : (exportedExpenses.length > 0 ? 'warning' : 'failure');
@@ -270,6 +247,7 @@ class SyncService {
         'export_batch_sync',
         logStatus,
         {
+          company_id: cid,
           report_id: batchReportId,
           total: targetExpenses.length,
           synced_count: synced.length,
@@ -277,12 +255,14 @@ class SyncService {
           already_synced_count: alreadySynced.length,
           failed_count: failed.length
         },
-        failed.length > 0 ? failed.map(f => `${f.description}: ${f.error}`).join(' | ') : null
+        failed.length > 0 ? failed.map(f => `${f.description}: ${f.error}`).join(' | ') : null,
+        cid
       );
 
       return {
         success: failed.length === 0,
         partial: failed.length > 0 && exportedExpenses.length > 0,
+        company_id: cid,
         report_id: batchReportId,
         total: targetExpenses.length,
         synced_count: synced.length,

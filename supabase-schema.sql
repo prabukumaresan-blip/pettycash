@@ -1,13 +1,56 @@
 -- ==============================================================================
--- PETTY CASH MANAGEMENT SYSTEM - SUPABASE POSTGRESQL SCHEMA
--- Tight Zoho Books Integration + Real-time Balance Tracking + Storage
+-- PETTY CASH MANAGEMENT SYSTEM — MULTI-COMPANY SUPABASE POSTGRESQL SCHEMA
+-- Supports Multiple Companies with Independent Zoho Books Accounts/Orgs
+-- Export-Gated Zoho Sync + Per-Company Branding, Currency & Balance Tracking
 -- ==============================================================================
 
--- Enable UUID extension if not already enabled
 CREATE EXTENSION IF NOT EXISTS "uuid-ossp";
 
 -- ------------------------------------------------------------------------------
--- 1. ZOHO CONFIGURATION & OAUTH CREDENTIALS
+-- 1. COMPANIES (TENANTS) & PER-COMPANY ZOHO BOOKS CREDENTIALS
+-- ------------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS companies (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    code TEXT NOT NULL UNIQUE,
+    logo_url TEXT,
+    currency_code TEXT NOT NULL DEFAULT 'OMR',
+    currency_decimals SMALLINT NOT NULL DEFAULT 3,
+    -- Dedicated Zoho Books OAuth 2.0 & Org configuration per company
+    zoho_client_id TEXT,
+    zoho_client_secret TEXT,
+    zoho_redirect_uri TEXT,
+    zoho_access_token TEXT,
+    zoho_refresh_token TEXT,
+    zoho_token_expires_at TIMESTAMPTZ,
+    zoho_organization_id TEXT,
+    zoho_organization_name TEXT,
+    zoho_dc_region TEXT NOT NULL DEFAULT 'com', -- 'com', 'in', 'eu', 'com.au', 'jp', 'ca'
+    zoho_default_expense_account_id TEXT,
+    zoho_default_expense_account_name TEXT DEFAULT 'Other Expenses',
+    zoho_is_connected BOOLEAN NOT NULL DEFAULT false,
+    zoho_mock_mode BOOLEAN NOT NULL DEFAULT false,
+    zoho_last_sync_at TIMESTAMPTZ,
+    is_active BOOLEAN NOT NULL DEFAULT true,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+-- Seed default Bright Flowers company if absent
+INSERT INTO companies (
+    id, name, code, logo_url, currency_code, currency_decimals,
+    zoho_default_expense_account_id, zoho_default_expense_account_name,
+    zoho_dc_region, zoho_mock_mode, zoho_is_connected, is_active
+)
+VALUES (
+    'comp-bright-flowers', 'Bright Flowers Trading LLC', 'BFT', '/logo-192.png',
+    'OMR', 3, '3095712000000000460', 'Other Expenses',
+    'com', false, false, true
+)
+ON CONFLICT (id) DO NOTHING;
+
+-- ------------------------------------------------------------------------------
+-- 2. LEGACY SINGLE-ROW ZOHO CONFIG (Kept for backward compatibility)
 -- ------------------------------------------------------------------------------
 CREATE TABLE IF NOT EXISTS zoho_config (
     id INT PRIMARY KEY DEFAULT 1,
@@ -19,9 +62,9 @@ CREATE TABLE IF NOT EXISTS zoho_config (
     token_expires_at TIMESTAMPTZ,
     organization_id TEXT,
     organization_name TEXT,
-    dc_region TEXT DEFAULT 'com', -- 'com', 'in', 'eu', 'com.au', 'jp', 'ca'
+    dc_region TEXT DEFAULT 'com',
     is_connected BOOLEAN DEFAULT false,
-    mock_mode BOOLEAN DEFAULT true, -- Allows full live simulation out of the box
+    mock_mode BOOLEAN DEFAULT true,
     auto_sync_interval_mins INT DEFAULT 15,
     last_sync_at TIMESTAMPTZ,
     created_at TIMESTAMPTZ DEFAULT now(),
@@ -29,58 +72,62 @@ CREATE TABLE IF NOT EXISTS zoho_config (
     CONSTRAINT single_row_config CHECK (id = 1)
 );
 
--- Seed single row if absent
-INSERT INTO zoho_config (id, client_id, client_secret, redirect_uri, mock_mode, is_connected)
-VALUES (1, '', '', 'http://localhost:5000/api/zoho/callback', true, false)
-ON CONFLICT (id) DO NOTHING;
-
 -- ------------------------------------------------------------------------------
--- 2. ZOHO BOOKS CACHED DATA (COA, Projects, Contacts)
+-- 3. ZOHO BOOKS CACHED DATA (SCOPED BY company_id)
 -- ------------------------------------------------------------------------------
 CREATE TABLE IF NOT EXISTS zoho_accounts_cache (
-    account_id TEXT PRIMARY KEY,
+    company_id TEXT NOT NULL DEFAULT 'comp-bright-flowers' REFERENCES companies(id) ON DELETE CASCADE,
+    account_id TEXT NOT NULL,
     account_name TEXT NOT NULL,
     account_code TEXT,
     account_type TEXT NOT NULL, -- 'expense', 'cash', 'bank', 'other_current_asset'
+    current_balance NUMERIC(14,3) DEFAULT 0,
     is_active BOOLEAN DEFAULT true,
-    last_synced TIMESTAMPTZ DEFAULT now()
+    last_synced TIMESTAMPTZ DEFAULT now(),
+    PRIMARY KEY (company_id, account_id)
 );
 
 CREATE TABLE IF NOT EXISTS zoho_projects_cache (
-    project_id TEXT PRIMARY KEY,
+    company_id TEXT NOT NULL DEFAULT 'comp-bright-flowers' REFERENCES companies(id) ON DELETE CASCADE,
+    project_id TEXT NOT NULL,
     project_name TEXT NOT NULL,
     project_code TEXT,
     customer_id TEXT,
     customer_name TEXT,
     status TEXT DEFAULT 'active',
-    last_synced TIMESTAMPTZ DEFAULT now()
+    last_synced TIMESTAMPTZ DEFAULT now(),
+    PRIMARY KEY (company_id, project_id)
 );
 
 CREATE TABLE IF NOT EXISTS zoho_contacts_cache (
-    contact_id TEXT PRIMARY KEY,
+    company_id TEXT NOT NULL DEFAULT 'comp-bright-flowers' REFERENCES companies(id) ON DELETE CASCADE,
+    contact_id TEXT NOT NULL,
     contact_name TEXT NOT NULL,
     contact_type TEXT NOT NULL, -- 'customer', 'vendor'
     company_name TEXT,
     email TEXT,
-    last_synced TIMESTAMPTZ DEFAULT now()
+    last_synced TIMESTAMPTZ DEFAULT now(),
+    PRIMARY KEY (company_id, contact_id)
 );
 
 -- ------------------------------------------------------------------------------
--- 3. EMPLOYEES & PETTY CASH WALLETS
+-- 4. EMPLOYEES & PETTY CASH WALLETS (Strictly 1 company per user, except Super Admin)
 -- ------------------------------------------------------------------------------
 CREATE TABLE IF NOT EXISTS employees (
     id TEXT PRIMARY KEY DEFAULT uuid_generate_v4()::text,
-    auth_user_id UUID, -- Optional link to Supabase auth.users
+    company_id TEXT NOT NULL DEFAULT 'comp-bright-flowers' REFERENCES companies(id) ON DELETE CASCADE,
+    auth_user_id UUID,
     name TEXT NOT NULL,
     email TEXT NOT NULL UNIQUE,
-    employee_code TEXT NOT NULL UNIQUE,
+    employee_code TEXT NOT NULL,
     password TEXT,
     role TEXT NOT NULL DEFAULT 'employee' CHECK (role IN ('admin', 'employee', 'manager')),
-    petty_cash_account_id TEXT, -- Mapped Zoho Books Petty Cash account ID
-    petty_cash_account_name TEXT, -- e.g. "Petty Cash - Alex Morgan"
-    initial_float NUMERIC(12,3) NOT NULL DEFAULT 1000.000,
-    zoho_balance NUMERIC(12,3) NOT NULL DEFAULT 1000.000,
-    current_balance NUMERIC(12,3) NOT NULL DEFAULT 1000.000,
+    is_super_admin BOOLEAN NOT NULL DEFAULT false,
+    petty_cash_account_id TEXT,
+    petty_cash_account_name TEXT,
+    initial_float NUMERIC(14,3) NOT NULL DEFAULT 0,
+    zoho_balance NUMERIC(14,3) NOT NULL DEFAULT 0,
+    current_balance NUMERIC(14,3) NOT NULL DEFAULT 0,
     default_project_id TEXT,
     default_project_name TEXT,
     department TEXT DEFAULT 'Operations',
@@ -90,29 +137,31 @@ CREATE TABLE IF NOT EXISTS employees (
 );
 
 -- ------------------------------------------------------------------------------
--- 4. PETTY CASH TOP-UPS / REPLENISHMENTS
+-- 5. PETTY CASH TOP-UPS / REPLENISHMENTS
 -- ------------------------------------------------------------------------------
 CREATE TABLE IF NOT EXISTS petty_cash_topups (
     id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+    company_id TEXT NOT NULL DEFAULT 'comp-bright-flowers' REFERENCES companies(id) ON DELETE CASCADE,
     employee_id TEXT NOT NULL REFERENCES employees(id) ON DELETE CASCADE,
     topup_date DATE NOT NULL DEFAULT CURRENT_DATE,
-    amount NUMERIC(12,3) NOT NULL CHECK (amount > 0),
+    amount NUMERIC(14,3) NOT NULL CHECK (amount > 0),
     payment_mode TEXT DEFAULT 'Bank Transfer',
     notes TEXT,
     created_at TIMESTAMPTZ DEFAULT now()
 );
 
 -- ------------------------------------------------------------------------------
--- 5. PETTY CASH EXPENSES (Export-Gated Zoho Books Synchronization)
+-- 6. PETTY CASH EXPENSES (Export-Gated Zoho Sync, Scoped by company_id)
 -- ------------------------------------------------------------------------------
 CREATE TABLE IF NOT EXISTS expenses (
     id TEXT PRIMARY KEY DEFAULT uuid_generate_v4()::text,
+    company_id TEXT NOT NULL DEFAULT 'comp-bright-flowers' REFERENCES companies(id) ON DELETE CASCADE,
     employee_id TEXT NOT NULL REFERENCES employees(id) ON DELETE CASCADE,
     employee_name TEXT,
     expense_date DATE NOT NULL DEFAULT CURRENT_DATE,
-    amount NUMERIC(12,3) NOT NULL CHECK (amount > 0),
-    category_id TEXT NOT NULL, -- Zoho Books expense account ID
-    category_name TEXT NOT NULL,
+    amount NUMERIC(14,3) NOT NULL CHECK (amount > 0),
+    category_id TEXT NOT NULL,
+    category_name TEXT NOT NULL DEFAULT 'Other Expenses',
     paid_through_account_id TEXT,
     paid_through_account_name TEXT,
     description TEXT NOT NULL,
@@ -145,9 +194,28 @@ CREATE TABLE IF NOT EXISTS expenses (
     updated_at TIMESTAMPTZ DEFAULT now()
 );
 
--- Idempotent migration for existing Supabase deployments
+-- ------------------------------------------------------------------------------
+-- 7. AUDIT & SYNC LOGS (SCOPED BY company_id)
+-- ------------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS sync_logs (
+    id TEXT PRIMARY KEY DEFAULT uuid_generate_v4()::text,
+    company_id TEXT NOT NULL DEFAULT 'comp-bright-flowers' REFERENCES companies(id) ON DELETE CASCADE,
+    sync_type TEXT NOT NULL,
+    status TEXT NOT NULL CHECK (status IN ('success', 'failure', 'warning', 'info')),
+    details JSONB,
+    error_message TEXT,
+    created_at TIMESTAMPTZ DEFAULT now()
+);
+
+-- ------------------------------------------------------------------------------
+-- 8. IDEMPOTENT MIGRATION FOR EXISTING SINGLE-COMPANY SUPABASE DEPLOYMENTS
+-- ------------------------------------------------------------------------------
+ALTER TABLE employees ADD COLUMN IF NOT EXISTS company_id TEXT NOT NULL DEFAULT 'comp-bright-flowers';
 ALTER TABLE employees ADD COLUMN IF NOT EXISTS password TEXT;
-ALTER TABLE employees ADD COLUMN IF NOT EXISTS zoho_balance NUMERIC(12,3);
+ALTER TABLE employees ADD COLUMN IF NOT EXISTS is_super_admin BOOLEAN NOT NULL DEFAULT false;
+ALTER TABLE employees ADD COLUMN IF NOT EXISTS zoho_balance NUMERIC(14,3);
+
+ALTER TABLE expenses ADD COLUMN IF NOT EXISTS company_id TEXT NOT NULL DEFAULT 'comp-bright-flowers';
 ALTER TABLE expenses ADD COLUMN IF NOT EXISTS employee_name TEXT;
 ALTER TABLE expenses ADD COLUMN IF NOT EXISTS paid_through_account_id TEXT;
 ALTER TABLE expenses ADD COLUMN IF NOT EXISTS paid_through_account_name TEXT;
@@ -163,68 +231,50 @@ ALTER TABLE expenses ADD COLUMN IF NOT EXISTS recall_requested_by TEXT;
 ALTER TABLE expenses ADD COLUMN IF NOT EXISTS recall_reviewed_by TEXT;
 ALTER TABLE expenses ADD COLUMN IF NOT EXISTS recall_reviewed_at TIMESTAMPTZ;
 
--- ------------------------------------------------------------------------------
--- 6. AUDIT & SYNC LOGS
--- ------------------------------------------------------------------------------
-CREATE TABLE IF NOT EXISTS sync_logs (
-    id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
-    sync_type TEXT NOT NULL, -- 'expense_journal', 'coa_sync', 'projects_sync', 'contacts_sync'
-    status TEXT NOT NULL CHECK (status IN ('success', 'failure', 'warning', 'info')),
-    details JSONB,
-    error_message TEXT,
-    created_at TIMESTAMPTZ DEFAULT now()
-);
+ALTER TABLE petty_cash_topups ADD COLUMN IF NOT EXISTS company_id TEXT NOT NULL DEFAULT 'comp-bright-flowers';
+ALTER TABLE zoho_accounts_cache ADD COLUMN IF NOT EXISTS company_id TEXT NOT NULL DEFAULT 'comp-bright-flowers';
+ALTER TABLE zoho_accounts_cache ADD COLUMN IF NOT EXISTS current_balance NUMERIC(14,3) DEFAULT 0;
+ALTER TABLE zoho_projects_cache ADD COLUMN IF NOT EXISTS company_id TEXT NOT NULL DEFAULT 'comp-bright-flowers';
+ALTER TABLE zoho_contacts_cache ADD COLUMN IF NOT EXISTS company_id TEXT NOT NULL DEFAULT 'comp-bright-flowers';
+ALTER TABLE sync_logs ADD COLUMN IF NOT EXISTS company_id TEXT NOT NULL DEFAULT 'comp-bright-flowers';
+
+-- Promote Kumaresan to Super Admin
+UPDATE employees SET is_super_admin = true WHERE lower(email) = 'kumaresan@company.com';
+
+-- Copy existing zoho_config into comp-bright-flowers if not yet populated
+UPDATE companies c
+SET
+    zoho_client_id = COALESCE(NULLIF(c.zoho_client_id, ''), z.client_id),
+    zoho_client_secret = COALESCE(NULLIF(c.zoho_client_secret, ''), z.client_secret),
+    zoho_redirect_uri = COALESCE(NULLIF(c.zoho_redirect_uri, ''), z.redirect_uri),
+    zoho_access_token = COALESCE(NULLIF(c.zoho_access_token, ''), z.access_token),
+    zoho_refresh_token = COALESCE(NULLIF(c.zoho_refresh_token, ''), z.refresh_token),
+    zoho_token_expires_at = COALESCE(c.zoho_token_expires_at, z.token_expires_at),
+    zoho_organization_id = COALESCE(NULLIF(c.zoho_organization_id, ''), z.organization_id),
+    zoho_organization_name = COALESCE(NULLIF(c.zoho_organization_name, ''), z.organization_name),
+    zoho_dc_region = COALESCE(NULLIF(c.zoho_dc_region, ''), z.dc_region, 'com'),
+    zoho_is_connected = COALESCE(z.is_connected, c.zoho_is_connected),
+    zoho_mock_mode = COALESCE(z.mock_mode, c.zoho_mock_mode),
+    zoho_last_sync_at = COALESCE(z.last_sync_at, c.zoho_last_sync_at)
+FROM zoho_config z
+WHERE c.id = 'comp-bright-flowers' AND z.id = 1;
 
 -- ------------------------------------------------------------------------------
--- 7. RECALCULATE EMPLOYEE BALANCE FUNCTION & TRIGGERS
+-- 9. PERFORMANCE INDEXES (MULTI-TENANT COMPOSITE INDEXES)
 -- ------------------------------------------------------------------------------
-CREATE OR REPLACE FUNCTION update_employee_balance()
-RETURNS TRIGGER AS $$
-DECLARE
-    target_emp_id UUID;
-    total_spent NUMERIC(12,2);
-    total_topup NUMERIC(12,2);
-    init_float NUMERIC(12,2);
-BEGIN
-    IF TG_OP = 'DELETE' THEN
-        target_emp_id := OLD.employee_id;
-    ELSE
-        target_emp_id := NEW.employee_id;
-    END IF;
-
-    SELECT initial_float INTO init_float FROM employees WHERE id = target_emp_id;
-    SELECT COALESCE(SUM(amount), 0) INTO total_spent FROM expenses WHERE employee_id = target_emp_id;
-    SELECT COALESCE(SUM(amount), 0) INTO total_topup FROM petty_cash_topups WHERE employee_id = target_emp_id;
-
-    UPDATE employees 
-    SET current_balance = (COALESCE(init_float, 0) + total_topup - total_spent),
-        updated_at = now()
-    WHERE id = target_emp_id;
-
-    RETURN NULL;
-END;
-$$ LANGUAGE plpgsql;
-
-DROP TRIGGER IF EXISTS trg_expense_balance ON expenses;
-CREATE TRIGGER trg_expense_balance
-AFTER INSERT OR UPDATE OR DELETE ON expenses
-FOR EACH ROW EXECUTE FUNCTION update_employee_balance();
-
-DROP TRIGGER IF EXISTS trg_topup_balance ON petty_cash_topups;
-CREATE TRIGGER trg_topup_balance
-AFTER INSERT OR UPDATE OR DELETE ON petty_cash_topups
-FOR EACH ROW EXECUTE FUNCTION update_employee_balance();
+CREATE INDEX IF NOT EXISTS idx_employees_company ON employees (company_id, is_active);
+CREATE INDEX IF NOT EXISTS idx_expenses_company_export_date ON expenses (company_id, is_exported, expense_date DESC);
+CREATE INDEX IF NOT EXISTS idx_expenses_company_employee ON expenses (company_id, employee_id);
+CREATE INDEX IF NOT EXISTS idx_expenses_company_report ON expenses (company_id, report_id) WHERE report_id IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_zoho_accounts_company ON zoho_accounts_cache (company_id, account_name);
+CREATE INDEX IF NOT EXISTS idx_zoho_projects_company ON zoho_projects_cache (company_id, project_name);
+CREATE INDEX IF NOT EXISTS idx_zoho_contacts_company ON zoho_contacts_cache (company_id);
+CREATE INDEX IF NOT EXISTS idx_sync_logs_company_created ON sync_logs (company_id, created_at DESC);
 
 -- ------------------------------------------------------------------------------
--- 8. STORAGE BUCKET CONFIGURATION (FOR RECEIPTS)
+-- 10. ROW LEVEL SECURITY (RLS) POLICIES
 -- ------------------------------------------------------------------------------
--- Note: Create a public or authenticated bucket named 'receipts' in Supabase Dashboard
--- INSERT INTO storage.buckets (id, name, public) VALUES ('receipts', 'receipts', true)
--- ON CONFLICT (id) DO NOTHING;
-
--- ------------------------------------------------------------------------------
--- 9. ROW LEVEL SECURITY (RLS) POLICIES
--- ------------------------------------------------------------------------------
+ALTER TABLE companies ENABLE ROW LEVEL SECURITY;
 ALTER TABLE employees ENABLE ROW LEVEL SECURITY;
 ALTER TABLE expenses ENABLE ROW LEVEL SECURITY;
 ALTER TABLE petty_cash_topups ENABLE ROW LEVEL SECURITY;
@@ -234,12 +284,17 @@ ALTER TABLE zoho_projects_cache ENABLE ROW LEVEL SECURITY;
 ALTER TABLE zoho_contacts_cache ENABLE ROW LEVEL SECURITY;
 ALTER TABLE sync_logs ENABLE ROW LEVEL SECURITY;
 
--- Allow read/write for service role & authenticated users (customizable based on role)
-CREATE POLICY "Public full access during setup" ON employees FOR ALL USING (true);
-CREATE POLICY "Public full access during setup" ON expenses FOR ALL USING (true);
-CREATE POLICY "Public full access during setup" ON petty_cash_topups FOR ALL USING (true);
-CREATE POLICY "Public full access during setup" ON zoho_config FOR ALL USING (true);
-CREATE POLICY "Public full access during setup" ON zoho_accounts_cache FOR ALL USING (true);
-CREATE POLICY "Public full access during setup" ON zoho_projects_cache FOR ALL USING (true);
-CREATE POLICY "Public full access during setup" ON zoho_contacts_cache FOR ALL USING (true);
-CREATE POLICY "Public full access during setup" ON sync_logs FOR ALL USING (true);
+DO $$
+DECLARE
+    tbl TEXT;
+BEGIN
+    FOREACH tbl IN ARRAY ARRAY[
+        'companies', 'employees', 'expenses', 'petty_cash_topups',
+        'zoho_config', 'zoho_accounts_cache', 'zoho_projects_cache',
+        'zoho_contacts_cache', 'sync_logs'
+    ]
+    LOOP
+        EXECUTE format('DROP POLICY IF EXISTS "Service role and app access" ON %I', tbl);
+        EXECUTE format('CREATE POLICY "Service role and app access" ON %I FOR ALL USING (true) WITH CHECK (true)', tbl);
+    END LOOP;
+END $$;

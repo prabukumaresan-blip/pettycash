@@ -5,6 +5,7 @@ import {
   Plus,
   Users,
   Settings,
+  Building2,
   LogOut
 } from 'lucide-react';
 
@@ -15,7 +16,8 @@ export default function MobileBottomNav({
   currentUser,
   onLogout
 }) {
-  const isAdmin = currentUser?.role === 'admin';
+  const isSuperAdmin = Boolean(currentUser?.is_super_admin);
+  const isAdmin = currentUser?.role === 'admin' || isSuperAdmin;
 
   if (!isAdmin) {
     return (
@@ -28,7 +30,7 @@ export default function MobileBottomNav({
             }`}
           >
             <Wallet className="w-5 h-5" />
-            <span className="text-[10px] mt-0.5">Drafts</span>
+            <span className="text-[10px] mt-0.5">Workspace</span>
           </button>
 
           <div className="flex items-center justify-center -mt-4">
@@ -75,7 +77,7 @@ export default function MobileBottomNav({
           }`}
         >
           <Wallet className="w-4 h-4" />
-          <span className="text-[9px] mt-0.5">Drafts</span>
+          <span className="text-[9px] mt-0.5">Logs</span>
         </button>
 
         <button
@@ -118,14 +120,26 @@ export default function MobileBottomNav({
           <span className="text-[9px] mt-0.5">Zoho</span>
         </button>
 
-        <button
-          type="button"
-          onClick={onLogout}
-          className="flex flex-col items-center justify-center py-1 text-slate-400 hover:text-slate-700 transition"
-        >
-          <LogOut className="w-4 h-4" />
-          <span className="text-[9px] mt-0.5">Exit</span>
-        </button>
+        {isSuperAdmin ? (
+          <button
+            onClick={() => setActiveTab('companies')}
+            className={`flex flex-col items-center justify-center py-1 transition ${
+              activeTab === 'companies' ? 'text-blue-700 font-bold' : 'text-slate-400 hover:text-slate-700'
+            }`}
+          >
+            <Building2 className="w-4 h-4" />
+            <span className="text-[9px] mt-0.5">Firms</span>
+          </button>
+        ) : (
+          <button
+            type="button"
+            onClick={onLogout}
+            className="flex flex-col items-center justify-center py-1 text-slate-400 hover:text-slate-700 transition"
+          >
+            <LogOut className="w-4 h-4" />
+            <span className="text-[9px] mt-0.5">Exit</span>
+          </button>
+        )}
       </div>
     </div>
   );

@@ -885,15 +885,16 @@ function loadLocalData() {
     if (!fs.existsSync(/*turbopackIgnore: true*/ DB_FILE)) {
       if (defaultBundledJson) {
         try {
-          fs.writeFileSync(DB_FILE, JSON.stringify(defaultBundledJson, null, 2), 'utf-8');
-          return defaultBundledJson;
+          const cloned = JSON.parse(JSON.stringify(defaultBundledJson));
+          fs.writeFileSync(DB_FILE, JSON.stringify(cloned, null, 2), 'utf-8');
+          return normalizeStoreMultiCompany(cloned);
         } catch {}
       }
       if (fs.existsSync(/*turbopackIgnore: true*/ BUNDLED_DB_FILE)) {
         try {
           const bundledRaw = fs.readFileSync(/*turbopackIgnore: true*/ BUNDLED_DB_FILE, 'utf-8');
           fs.writeFileSync(DB_FILE, bundledRaw, 'utf-8');
-          return JSON.parse(bundledRaw);
+          return normalizeStoreMultiCompany(JSON.parse(bundledRaw));
         } catch (copyErr) {
           console.warn('Could not copy bundled DB_FILE:', copyErr.message);
         }
@@ -903,7 +904,7 @@ function loadLocalData() {
       } catch (wErr) {
         console.warn('Could not initialize local DB_FILE:', wErr.message);
       }
-      return initialSeedData;
+      return normalizeStoreMultiCompany(JSON.parse(JSON.stringify(initialSeedData)));
     }
     const raw = fs.readFileSync(/*turbopackIgnore: true*/ DB_FILE, 'utf-8');
     const parsed = JSON.parse(raw);
@@ -995,10 +996,10 @@ function loadLocalData() {
       } catch (mErr) {}
     }
 
-    return parsed;
+    return normalizeStoreMultiCompany(parsed);
   } catch (err) {
     console.error('Error loading local data store:', err.message);
-    return initialSeedData;
+    return normalizeStoreMultiCompany(JSON.parse(JSON.stringify(initialSeedData)));
   }
 }
 
@@ -1016,11 +1017,123 @@ function saveLocalData(data) {
   }
 }
 
+const DEFAULT_COMPANY_ID = 'comp-bright-flowers';
+const SUPER_ADMIN_EMAIL = 'kumaresan@company.com';
+
+function isSuperAdminUser(emp) {
+  if (!emp) return false;
+  return Boolean(emp.is_super_admin) || (emp.email && emp.email.toLowerCase().trim() === SUPER_ADMIN_EMAIL);
+}
+
+function buildDefaultCompanyFromZohoConfig(zc = {}) {
+  return {
+    id: DEFAULT_COMPANY_ID,
+    name: zc.organization_name || 'Bright Flowers Trading LLC',
+    code: 'BFT',
+    logo_url: '/logo-192.png',
+    currency_code: 'OMR',
+    currency_decimals: 3,
+    zoho_client_id: process.env.ZOHO_CLIENT_ID || zc.client_id || '',
+    zoho_client_secret: process.env.ZOHO_CLIENT_SECRET || zc.client_secret || '',
+    zoho_redirect_uri: process.env.ZOHO_REDIRECT_URI || zc.redirect_uri || 'https://pettycash-pearl.vercel.app/api/zoho/callback',
+    zoho_access_token: zc.access_token || '',
+    zoho_refresh_token: process.env.ZOHO_REFRESH_TOKEN || zc.refresh_token || '',
+    zoho_token_expires_at: zc.token_expires_at || null,
+    zoho_organization_id: process.env.ZOHO_ORG_ID || zc.organization_id || '',
+    zoho_organization_name: zc.organization_name || 'Bright Flowers Trading LLC',
+    zoho_dc_region: process.env.ZOHO_DC || zc.dc_region || 'com',
+    zoho_default_expense_account_id: '3095712000000000460',
+    zoho_default_expense_account_name: 'Other Expenses',
+    zoho_is_connected: Boolean(zc.is_connected),
+    zoho_mock_mode: Boolean(zc.mock_mode),
+    zoho_last_sync_at: zc.last_sync_at || null,
+    is_active: true,
+    created_at: zc.created_at || new Date().toISOString(),
+    updated_at: zc.updated_at || new Date().toISOString()
+  };
+}
+
+function companyToZohoConfig(comp) {
+  if (!comp) return null;
+  const isDefault = comp.id === DEFAULT_COMPANY_ID;
+  return {
+    id: comp.id,
+    company_id: comp.id,
+    client_id: (isDefault && !comp.zoho_client_id ? process.env.ZOHO_CLIENT_ID : comp.zoho_client_id) || '',
+    client_secret: (isDefault && !comp.zoho_client_secret ? process.env.ZOHO_CLIENT_SECRET : comp.zoho_client_secret) || '',
+    redirect_uri: comp.zoho_redirect_uri || (isDefault ? process.env.ZOHO_REDIRECT_URI : '') || 'https://pettycash-pearl.vercel.app/api/zoho/callback',
+    access_token: comp.zoho_access_token || '',
+    refresh_token: (isDefault && !comp.zoho_refresh_token ? process.env.ZOHO_REFRESH_TOKEN : comp.zoho_refresh_token) || '',
+    token_expires_at: comp.zoho_token_expires_at || null,
+    organization_id: (isDefault && !comp.zoho_organization_id ? process.env.ZOHO_ORG_ID : comp.zoho_organization_id) || '',
+    organization_name: comp.zoho_organization_name || comp.name || '',
+    dc_region: comp.zoho_dc_region || (isDefault ? process.env.ZOHO_DC : '') || 'com',
+    default_expense_account_id: comp.zoho_default_expense_account_id || (isDefault ? '3095712000000000460' : ''),
+    default_expense_account_name: comp.zoho_default_expense_account_name || 'Other Expenses',
+    is_connected: Boolean(comp.zoho_is_connected),
+    mock_mode: Boolean(comp.zoho_mock_mode),
+    last_sync_at: comp.zoho_last_sync_at || null
+  };
+}
+
+function normalizeStoreMultiCompany(parsed) {
+  if (!parsed) return parsed;
+  let changed = false;
+
+  if (!Array.isArray(parsed.companies) || parsed.companies.length === 0) {
+    parsed.companies = [buildDefaultCompanyFromZohoConfig(parsed.zoho_config || {})];
+    changed = true;
+  }
+
+  if (Array.isArray(parsed.employees)) {
+    parsed.employees.forEach(emp => {
+      if (!emp.company_id) {
+        emp.company_id = DEFAULT_COMPANY_ID;
+        changed = true;
+      }
+      if (isSuperAdminUser(emp) && !emp.is_super_admin) {
+        emp.is_super_admin = true;
+        changed = true;
+      }
+    });
+  }
+
+  if (Array.isArray(parsed.expenses)) {
+    parsed.expenses.forEach(exp => {
+      if (!exp.company_id) {
+        exp.company_id = DEFAULT_COMPANY_ID;
+        changed = true;
+      }
+    });
+  }
+
+  ['zoho_accounts', 'zoho_projects', 'zoho_contacts', 'sync_logs'].forEach(key => {
+    if (Array.isArray(parsed[key])) {
+      parsed[key].forEach(item => {
+        if (!item.company_id) {
+          item.company_id = DEFAULT_COMPANY_ID;
+          changed = true;
+        }
+      });
+    }
+  });
+
+  if (changed) {
+    saveLocalData(parsed);
+  }
+  return parsed;
+}
+
 // Track any columns missing from an older live Supabase schema so writes never silently fail
 const missingSupabaseColumns = {
+  companies: new Set(),
   expenses: new Set(),
   employees: new Set(),
-  zoho_config: new Set()
+  zoho_config: new Set(),
+  zoho_accounts_cache: new Set(),
+  zoho_projects_cache: new Set(),
+  zoho_contacts_cache: new Set(),
+  sync_logs: new Set()
 };
 
 function extractMissingColumnName(errorMsg = '') {
@@ -1127,58 +1240,198 @@ const db = {
   },
   supabase,
 
-  async getZohoConfig() {
-    let cfg = null;
-    const live = await ensureLiveSupabase();
-    if (live) {
-      const { data, error } = await supabase.from('zoho_config').select('*').eq('id', 1).single();
-      if (!error && data) cfg = data;
-    }
-    if (!cfg) {
-      const store = loadLocalData();
-      cfg = store.zoho_config;
-    }
-    // Always let active process.env override client_id, client_secret, org_id, and dc_region if provided
-    return {
-      ...cfg,
-      client_id: process.env.ZOHO_CLIENT_ID || cfg?.client_id,
-      client_secret: process.env.ZOHO_CLIENT_SECRET || cfg?.client_secret,
-      redirect_uri: process.env.ZOHO_REDIRECT_URI || cfg?.redirect_uri,
-      organization_id: process.env.ZOHO_ORG_ID || cfg?.organization_id,
-      dc_region: process.env.ZOHO_DC || cfg?.dc_region || 'com',
-      refresh_token: process.env.ZOHO_REFRESH_TOKEN || cfg?.refresh_token
-    };
-  },
-
-  async updateZohoConfig(updates) {
+  // ---------------------------------------------------------------------------
+  // COMPANIES (Multi-Tenant Management)
+  // ---------------------------------------------------------------------------
+  async getCompanies(includeInactive = false) {
     const live = await ensureLiveSupabase();
     if (live) {
       try {
-        await supabase.from('zoho_config').update({ ...updates, updated_at: new Date().toISOString() }).eq('id', 1);
+        let q = supabase.from('companies').select('*').order('created_at', { ascending: true });
+        if (!includeInactive) q = q.eq('is_active', true);
+        const { data, error } = await q;
+        if (!error && Array.isArray(data) && data.length > 0) return data;
       } catch (err) {
-        console.warn('Supabase zoho_config update notice:', err.message);
+        console.warn('Supabase getCompanies fallback notice:', err.message);
       }
     }
     const store = loadLocalData();
-    store.zoho_config = { ...store.zoho_config, ...updates, updated_at: new Date().toISOString() };
-    saveLocalData(store);
-    return store.zoho_config;
+    const list = store.companies || [buildDefaultCompanyFromZohoConfig(store.zoho_config || {})];
+    return includeInactive ? list : list.filter(c => c.is_active !== false);
   },
 
-  async getRawEmployees() {
+  async getCompanyById(companyId = DEFAULT_COMPANY_ID) {
+    const targetId = companyId || DEFAULT_COMPANY_ID;
     const live = await ensureLiveSupabase();
     if (live) {
-      const { data, error } = await supabase.from('employees').select('*').order('name');
-      if (!error && data && data.length) return data;
+      try {
+        const { data, error } = await supabase.from('companies').select('*').eq('id', targetId).maybeSingle();
+        if (!error && data) return data;
+      } catch {}
     }
     const store = loadLocalData();
-    return store.employees || [];
+    const list = store.companies || [buildDefaultCompanyFromZohoConfig(store.zoho_config || {})];
+    return list.find(c => c.id === targetId) || (targetId === DEFAULT_COMPANY_ID ? list[0] : null);
   },
 
-  async getEmployees() {
+  async saveCompany(company) {
+    const nowIso = new Date().toISOString();
+    const persistComp = {
+      ...company,
+      updated_at: nowIso
+    };
+    if (!persistComp.created_at) persistComp.created_at = nowIso;
+
+    const live = await ensureLiveSupabase();
+    if (live) {
+      const allowedCompCols = [
+        'id', 'name', 'code', 'logo_url', 'currency_code', 'currency_decimals',
+        'zoho_client_id', 'zoho_client_secret', 'zoho_redirect_uri',
+        'zoho_access_token', 'zoho_refresh_token', 'zoho_token_expires_at',
+        'zoho_organization_id', 'zoho_organization_name', 'zoho_dc_region',
+        'zoho_default_expense_account_id', 'zoho_default_expense_account_name',
+        'zoho_is_connected', 'zoho_mock_mode', 'zoho_last_sync_at',
+        'is_active', 'created_at', 'updated_at'
+      ];
+      const dbComp = {};
+      allowedCompCols.forEach(col => {
+        if (persistComp[col] !== undefined) dbComp[col] = persistComp[col];
+      });
+      const { error } = await resilientSupabaseWrite('companies', 'upsert', dbComp);
+      if (error) {
+        console.warn('Supabase company upsert notice:', error.message);
+      }
+    }
+
+    const store = loadLocalData();
+    if (!Array.isArray(store.companies)) store.companies = [];
+    const idx = store.companies.findIndex(c => c.id === persistComp.id);
+    if (idx >= 0) {
+      store.companies[idx] = { ...store.companies[idx], ...persistComp };
+    } else {
+      store.companies.push(persistComp);
+    }
+    saveLocalData(store);
+    return await this.getCompanyById(persistComp.id);
+  },
+
+  async deleteCompany(companyId) {
+    if (!companyId || companyId === DEFAULT_COMPANY_ID) {
+      throw new Error('Cannot permanently delete the primary default company.');
+    }
+    const live = await ensureLiveSupabase();
+    if (live) {
+      try {
+        await supabase.from('companies').delete().eq('id', companyId);
+      } catch {}
+    }
+    const store = loadLocalData();
+    store.companies = (store.companies || []).filter(c => c.id !== companyId);
+    saveLocalData(store);
+    return true;
+  },
+
+  // ---------------------------------------------------------------------------
+  // PER-COMPANY ZOHO BOOKS CONFIG
+  // ---------------------------------------------------------------------------
+  async getZohoConfig(companyId = DEFAULT_COMPANY_ID) {
+    const targetId = companyId || DEFAULT_COMPANY_ID;
+    const comp = await this.getCompanyById(targetId);
+    if (comp) {
+      return companyToZohoConfig(comp);
+    }
+    // Legacy fallback only for default company
+    if (targetId === DEFAULT_COMPANY_ID) {
+      let cfg = null;
+      const live = await ensureLiveSupabase();
+      if (live) {
+        const { data, error } = await supabase.from('zoho_config').select('*').eq('id', 1).maybeSingle();
+        if (!error && data) cfg = data;
+      }
+      if (!cfg) {
+        const store = loadLocalData();
+        cfg = store.zoho_config || {};
+      }
+      return companyToZohoConfig(buildDefaultCompanyFromZohoConfig(cfg));
+    }
+    return null;
+  },
+
+  async updateZohoConfig(updates, companyId = DEFAULT_COMPANY_ID) {
+    // Support both (updates, companyId) and legacy (updates) signatures
+    const targetId = companyId || DEFAULT_COMPANY_ID;
+    const existing = await this.getCompanyById(targetId);
+    if (!existing) {
+      throw new Error(`Company ${targetId} not found`);
+    }
+
+    const mapped = {};
+    if (updates.client_id !== undefined) mapped.zoho_client_id = updates.client_id;
+    if (updates.client_secret !== undefined) mapped.zoho_client_secret = updates.client_secret;
+    if (updates.redirect_uri !== undefined) mapped.zoho_redirect_uri = updates.redirect_uri;
+    if (updates.access_token !== undefined) mapped.zoho_access_token = updates.access_token;
+    if (updates.refresh_token !== undefined) mapped.zoho_refresh_token = updates.refresh_token;
+    if (updates.token_expires_at !== undefined) mapped.zoho_token_expires_at = updates.token_expires_at;
+    if (updates.organization_id !== undefined) mapped.zoho_organization_id = updates.organization_id;
+    if (updates.organization_name !== undefined) mapped.zoho_organization_name = updates.organization_name;
+    if (updates.dc_region !== undefined) mapped.zoho_dc_region = updates.dc_region;
+    if (updates.default_expense_account_id !== undefined) mapped.zoho_default_expense_account_id = updates.default_expense_account_id;
+    if (updates.default_expense_account_name !== undefined) mapped.zoho_default_expense_account_name = updates.default_expense_account_name;
+    if (updates.is_connected !== undefined) mapped.zoho_is_connected = Boolean(updates.is_connected);
+    if (updates.mock_mode !== undefined) mapped.zoho_mock_mode = Boolean(updates.mock_mode);
+    if (updates.last_sync_at !== undefined) mapped.zoho_last_sync_at = updates.last_sync_at;
+
+    const savedComp = await this.saveCompany({ ...existing, ...mapped });
+
+    // Mirror default company updates to legacy zoho_config for backward compatibility
+    if (targetId === DEFAULT_COMPANY_ID) {
+      const live = await ensureLiveSupabase();
+      if (live) {
+        try {
+          await resilientSupabaseWrite('zoho_config', 'update', { ...updates, updated_at: new Date().toISOString() }, 'id', 1);
+        } catch {}
+      }
+      const store = loadLocalData();
+      store.zoho_config = { ...(store.zoho_config || {}), ...updates, updated_at: new Date().toISOString() };
+      saveLocalData(store);
+    }
+
+    return companyToZohoConfig(savedComp);
+  },
+
+  // ---------------------------------------------------------------------------
+  // EMPLOYEES (Strictly 1 company per user, except Super Admin kumaresan@company.com)
+  // ---------------------------------------------------------------------------
+  async getRawEmployees(companyId = null) {
+    const live = await ensureLiveSupabase();
+    if (live) {
+      let query = supabase.from('employees').select('*').order('name');
+      if (companyId) query = query.eq('company_id', companyId);
+      const { data, error } = await query;
+      if (!error && Array.isArray(data)) {
+        return data.map(e => ({
+          ...e,
+          company_id: e.company_id || DEFAULT_COMPANY_ID,
+          is_super_admin: isSuperAdminUser(e)
+        }));
+      }
+    }
+    const store = loadLocalData();
+    let list = (store.employees || []).map(e => ({
+      ...e,
+      company_id: e.company_id || DEFAULT_COMPANY_ID,
+      is_super_admin: isSuperAdminUser(e)
+    }));
+    if (companyId) {
+      list = list.filter(e => e.company_id === companyId);
+    }
+    return list;
+  },
+
+  async getEmployees(companyId = null) {
     const [employees, expenses] = await Promise.all([
-      this.getRawEmployees(),
-      this.getExpenses({})
+      this.getRawEmployees(companyId),
+      this.getExpenses(companyId ? { company_id: companyId } : {})
     ]);
     return employees.map(emp => computeEmployeeBalanceView(emp, expenses));
   },
@@ -1187,7 +1440,7 @@ const db = {
     let emp = null;
     const live = await ensureLiveSupabase();
     if (live) {
-      const { data, error } = await supabase.from('employees').select('*').eq('id', id).single();
+      const { data, error } = await supabase.from('employees').select('*').eq('id', id).maybeSingle();
       if (!error && data) emp = data;
     }
     if (!emp) {
@@ -1195,12 +1448,27 @@ const db = {
       emp = (store.employees || []).find(e => e.id === id);
     }
     if (!emp) return null;
-    const expenses = await this.getExpenses({ employee_id: emp.id });
+    emp = {
+      ...emp,
+      company_id: emp.company_id || DEFAULT_COMPANY_ID,
+      is_super_admin: isSuperAdminUser(emp)
+    };
+    const expenses = await this.getExpenses({ company_id: emp.company_id, employee_id: emp.id });
     return computeEmployeeBalanceView(emp, expenses);
   },
 
+  async getEmployeeByLogin(identifier) {
+    const cleanId = String(identifier || '').trim().toLowerCase();
+    if (!cleanId) return null;
+    const all = await this.getRawEmployees(null);
+    return all.find(
+      e =>
+        (e.email && e.email.toLowerCase() === cleanId) ||
+        (e.employee_code && e.employee_code.toLowerCase() === cleanId)
+    ) || null;
+  },
+
   async saveEmployee(employee) {
-    // Strip computed display-only fields before persisting
     const {
       pending_export_total,
       pending_export_count,
@@ -1212,12 +1480,15 @@ const db = {
       ...persistEmp
     } = employee;
 
+    persistEmp.company_id = persistEmp.company_id || DEFAULT_COMPANY_ID;
+    persistEmp.is_super_admin = isSuperAdminUser(persistEmp);
+
     const live = await ensureLiveSupabase();
     if (live) {
       const allowedEmpCols = [
-        'id', 'auth_user_id', 'name', 'email', 'employee_code', 'password', 'role',
-        'petty_cash_account_id', 'petty_cash_account_name', 'initial_float',
-        'current_balance', 'default_project_id', 'default_project_name',
+        'id', 'company_id', 'auth_user_id', 'name', 'email', 'employee_code', 'password', 'role',
+        'is_super_admin', 'petty_cash_account_id', 'petty_cash_account_name', 'initial_float',
+        'zoho_balance', 'current_balance', 'default_project_id', 'default_project_name',
         'department', 'is_active', 'created_at', 'updated_at'
       ];
       const dbEmp = {};
@@ -1243,7 +1514,7 @@ const db = {
         updated_at: new Date().toISOString()
       };
     } else {
-      const startFloat = persistEmp.initial_float !== undefined ? parseFloat(persistEmp.initial_float) : 1000;
+      const startFloat = persistEmp.initial_float !== undefined ? parseFloat(persistEmp.initial_float) : 0;
       const startZohoBal = persistEmp.zoho_balance !== undefined ? parseFloat(persistEmp.zoho_balance) : startFloat;
       store.employees.push({
         ...persistEmp,
@@ -1323,6 +1594,7 @@ const db = {
     const live = await ensureLiveSupabase();
     if (live) {
       let query = supabase.from('expenses').select('*').order('expense_date', { ascending: false });
+      if (filters.company_id) query = query.eq('company_id', filters.company_id);
       if (filters.employee_id) query = query.eq('employee_id', filters.employee_id);
       if (filters.project_id) query = query.eq('project_id', filters.project_id);
       if (filters.start_date) query = query.gte('expense_date', filters.start_date);
@@ -1337,7 +1609,7 @@ const db = {
       }
       const { data, error } = await query;
       if (!error && data) {
-        let filtered = data;
+        let filtered = data.map(e => ({ ...e, company_id: e.company_id || DEFAULT_COMPANY_ID }));
         if (filters.search) {
           const s = filters.search.toLowerCase();
           filtered = filtered.filter(e =>
@@ -1354,7 +1626,10 @@ const db = {
     }
 
     const store = loadLocalData();
-    list = [...(store.expenses || [])];
+    list = [...(store.expenses || [])].map(e => ({ ...e, company_id: e.company_id || DEFAULT_COMPANY_ID }));
+    if (filters.company_id) {
+      list = list.filter(e => e.company_id === filters.company_id);
+    }
     if (filters.employee_id) {
       const targetEmp = (store.employees || []).find(emp => emp.id === filters.employee_id);
       const empName = targetEmp?.name?.toLowerCase().trim();
@@ -1411,32 +1686,37 @@ const db = {
     return list;
   },
 
-  async getExpensesByIds(ids = []) {
+  async getExpensesByIds(ids = [], companyId = null) {
     if (!Array.isArray(ids) || ids.length === 0) return [];
     const idSet = new Set(ids.map(String));
-    const all = await this.getExpenses({});
+    const all = await this.getExpenses(companyId ? { company_id: companyId } : {});
     return all.filter(e =>
       idSet.has(String(e.id)) ||
       (e.zoho_journal_id && idSet.has(String(e.zoho_journal_id)))
     );
   },
 
-  async getExpenseById(id) {
+  async getExpenseById(id, companyId = null) {
     const live = await ensureLiveSupabase();
     if (live) {
       try {
-        const byId = await supabase.from('expenses').select('*').eq('id', id).maybeSingle();
-        if (!byId.error && byId.data) return byId.data;
+        let q = supabase.from('expenses').select('*').eq('id', id);
+        if (companyId) q = q.eq('company_id', companyId);
+        const byId = await q.maybeSingle();
+        if (!byId.error && byId.data) return { ...byId.data, company_id: byId.data.company_id || DEFAULT_COMPANY_ID };
       } catch {}
       try {
-        const byZoho = await supabase.from('expenses').select('*').eq('zoho_journal_id', id).maybeSingle();
-        if (!byZoho.error && byZoho.data) return byZoho.data;
+        let q = supabase.from('expenses').select('*').eq('zoho_journal_id', id);
+        if (companyId) q = q.eq('company_id', companyId);
+        const byZoho = await q.maybeSingle();
+        if (!byZoho.error && byZoho.data) return { ...byZoho.data, company_id: byZoho.data.company_id || DEFAULT_COMPANY_ID };
       } catch {}
     }
     const store = loadLocalData();
     return (store.expenses || []).find(e =>
-      String(e.id) === String(id) ||
-      (e.zoho_journal_id && String(e.zoho_journal_id) === String(id))
+      (!companyId || (e.company_id || DEFAULT_COMPANY_ID) === companyId) &&
+      (String(e.id) === String(id) ||
+        (e.zoho_journal_id && String(e.zoho_journal_id) === String(id)))
     );
   },
 
@@ -1445,7 +1725,9 @@ const db = {
     const emp = (store.employees || []).find(e => e.id === expense.employee_id);
     if (emp) {
       expense.employee_name = emp.name;
+      if (!expense.company_id) expense.company_id = emp.company_id || DEFAULT_COMPANY_ID;
     }
+    expense.company_id = expense.company_id || DEFAULT_COMPANY_ID;
 
     // Match strictly by exact id or exact zoho_journal_id (NEVER match by invoice_number to avoid colliding receipts!)
     const existing = (store.expenses || []).find(e =>
@@ -1504,8 +1786,9 @@ const db = {
 
     if (live) {
       const allowedCols = [
-        'id', 'employee_id', 'employee_name', 'expense_date', 'amount',
-        'category_id', 'category_name', 'description', 'project_id',
+        'id', 'company_id', 'employee_id', 'employee_name', 'expense_date', 'amount',
+        'category_id', 'category_name', 'paid_through_account_id', 'paid_through_account_name',
+        'description', 'project_id',
         'project_name', 'customer_id', 'customer_name', 'cost_center',
         'invoice_number', 'receipt_url', 'receipt_file_name',
         'zoho_journal_id', 'zoho_journal_number', 'sync_status',
@@ -1636,27 +1919,44 @@ const db = {
     return true;
   },
 
-  async getZohoAccounts() {
+  async getZohoAccounts(companyId = DEFAULT_COMPANY_ID) {
+    const targetId = companyId || DEFAULT_COMPANY_ID;
     const live = await ensureLiveSupabase();
     if (live) {
-      const { data, error } = await supabase.from('zoho_accounts_cache').select('*').order('account_name', { ascending: true });
-      if (!error && data && data.length) return data;
+      try {
+        const { data, error } = await supabase
+          .from('zoho_accounts_cache')
+          .select('*')
+          .eq('company_id', targetId)
+          .order('account_name', { ascending: true });
+        if (!error && data && data.length) return data;
+      } catch {}
     }
     const store = loadLocalData();
-    const accounts = [...(store.zoho_accounts || [])];
+    const accounts = (store.zoho_accounts || [])
+      .filter(a => (a.company_id || DEFAULT_COMPANY_ID) === targetId);
     accounts.sort((a, b) => (a.account_name || '').localeCompare(b.account_name || ''));
     return accounts;
   },
 
-  async setZohoAccounts(accounts) {
+  async setZohoAccounts(accounts, companyId = DEFAULT_COMPANY_ID) {
+    const targetId = companyId || DEFAULT_COMPANY_ID;
+    const stamped = (accounts || []).map(a => ({
+      ...a,
+      company_id: targetId,
+      account_id: String(a.account_id)
+    }));
+
     const live = await ensureLiveSupabase();
     if (live) {
       try {
-        const allowed = accounts.map(a => ({
+        const allowed = stamped.map(a => ({
+          company_id: targetId,
           account_id: String(a.account_id),
           account_name: a.account_name,
           account_code: a.account_code || '',
           account_type: a.account_type,
+          current_balance: a.current_balance ?? 0,
           is_active: a.is_active !== false,
           last_synced: a.last_synced || new Date().toISOString()
         }));
@@ -1668,69 +1968,101 @@ const db = {
       }
     }
     const store = loadLocalData();
-    store.zoho_accounts = accounts;
+    const others = (store.zoho_accounts || []).filter(a => (a.company_id || DEFAULT_COMPANY_ID) !== targetId);
+    store.zoho_accounts = [...others, ...stamped];
     saveLocalData(store);
   },
 
-  async getZohoProjects() {
+  async getZohoProjects(companyId = DEFAULT_COMPANY_ID) {
+    const targetId = companyId || DEFAULT_COMPANY_ID;
     const live = await ensureLiveSupabase();
     if (live) {
       try {
-        const { data, error } = await supabase.from('zoho_projects_cache').select('*');
+        const { data, error } = await supabase
+          .from('zoho_projects_cache')
+          .select('*')
+          .eq('company_id', targetId)
+          .order('project_name', { ascending: true });
         if (!error && data && data.length) return data;
       } catch (err) {
         console.warn('Supabase projects query notice:', err.message);
       }
     }
     const store = loadLocalData();
-    return store.zoho_projects || [];
+    return (store.zoho_projects || []).filter(p => (p.company_id || DEFAULT_COMPANY_ID) === targetId);
   },
 
-  async setZohoProjects(projects) {
+  async setZohoProjects(projects, companyId = DEFAULT_COMPANY_ID) {
+    const targetId = companyId || DEFAULT_COMPANY_ID;
+    const stamped = (projects || []).map(p => ({
+      ...p,
+      company_id: targetId,
+      project_id: String(p.project_id)
+    }));
+
     const live = await ensureLiveSupabase();
     if (live) {
       try {
-        await supabase.from('zoho_projects_cache').upsert(projects);
+        for (let i = 0; i < stamped.length; i += 100) {
+          await supabase.from('zoho_projects_cache').upsert(stamped.slice(i, i + 100));
+        }
       } catch (err) {
         console.warn('Supabase projects upsert notice:', err.message);
       }
     }
     const store = loadLocalData();
-    store.zoho_projects = projects;
+    const others = (store.zoho_projects || []).filter(p => (p.company_id || DEFAULT_COMPANY_ID) !== targetId);
+    store.zoho_projects = [...others, ...stamped];
     saveLocalData(store);
   },
 
-  async getZohoContacts() {
+  async getZohoContacts(companyId = DEFAULT_COMPANY_ID) {
+    const targetId = companyId || DEFAULT_COMPANY_ID;
     const live = await ensureLiveSupabase();
     if (live) {
       try {
-        const { data, error } = await supabase.from('zoho_contacts_cache').select('*');
+        const { data, error } = await supabase
+          .from('zoho_contacts_cache')
+          .select('*')
+          .eq('company_id', targetId);
         if (!error && data && data.length) return data;
       } catch (err) {
         console.warn('Supabase contacts query notice:', err.message);
       }
     }
     const store = loadLocalData();
-    return store.zoho_contacts || [];
+    return (store.zoho_contacts || []).filter(c => (c.company_id || DEFAULT_COMPANY_ID) === targetId);
   },
 
-  async setZohoContacts(contacts) {
+  async setZohoContacts(contacts, companyId = DEFAULT_COMPANY_ID) {
+    const targetId = companyId || DEFAULT_COMPANY_ID;
+    const stamped = (contacts || []).map(c => ({
+      ...c,
+      company_id: targetId,
+      contact_id: String(c.contact_id)
+    }));
+
     const live = await ensureLiveSupabase();
     if (live) {
       try {
-        await supabase.from('zoho_contacts_cache').upsert(contacts);
+        for (let i = 0; i < stamped.length; i += 100) {
+          await supabase.from('zoho_contacts_cache').upsert(stamped.slice(i, i + 100));
+        }
       } catch (err) {
         console.warn('Supabase contacts upsert notice:', err.message);
       }
     }
     const store = loadLocalData();
-    store.zoho_contacts = contacts;
+    const others = (store.zoho_contacts || []).filter(c => (c.company_id || DEFAULT_COMPANY_ID) !== targetId);
+    store.zoho_contacts = [...others, ...stamped];
     saveLocalData(store);
   },
 
-  async addSyncLog(type, status, details = {}, errorMessage = null) {
+  async addSyncLog(type, status, details = {}, errorMessage = null, companyId = DEFAULT_COMPANY_ID) {
+    const targetId = companyId || DEFAULT_COMPANY_ID;
     const log = {
       id: 'log-' + Date.now() + '-' + Math.random().toString(36).substring(2, 6),
+      company_id: targetId,
       sync_type: type,
       status,
       details,
@@ -1740,26 +2072,34 @@ const db = {
     const live = await ensureLiveSupabase();
     if (live) {
       try {
-        await supabase.from('sync_logs').insert(log);
+        await resilientSupabaseWrite('sync_logs', 'upsert', log);
       } catch {}
     }
     const store = loadLocalData();
     if (!Array.isArray(store.sync_logs)) store.sync_logs = [];
     store.sync_logs.unshift(log);
-    if (store.sync_logs.length > 100) store.sync_logs = store.sync_logs.slice(0, 100);
+    if (store.sync_logs.length > 200) store.sync_logs = store.sync_logs.slice(0, 200);
     saveLocalData(store);
     return log;
   },
 
-  async getSyncLogs() {
+  async getSyncLogs(companyId = DEFAULT_COMPANY_ID) {
+    const targetId = companyId || DEFAULT_COMPANY_ID;
     const live = await ensureLiveSupabase();
     if (live) {
-      const { data } = await supabase.from('sync_logs').select('*').order('created_at', { ascending: false }).limit(50);
-      if (data) return data;
+      try {
+        const { data, error } = await supabase
+          .from('sync_logs')
+          .select('*')
+          .eq('company_id', targetId)
+          .order('created_at', { ascending: false })
+          .limit(50);
+        if (!error && data) return data;
+      } catch {}
     }
     const store = loadLocalData();
-    return store.sync_logs || [];
+    return (store.sync_logs || []).filter(l => (l.company_id || DEFAULT_COMPANY_ID) === targetId).slice(0, 50);
   }
 };
 
-module.exports = { db, supabase, isLiveSupabase };
+module.exports = { db, supabase, isLiveSupabase, DEFAULT_COMPANY_ID, SUPER_ADMIN_EMAIL, isSuperAdminUser };

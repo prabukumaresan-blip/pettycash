@@ -15,15 +15,19 @@ import {
   Sparkles
 } from 'lucide-react';
 import { api } from '../utils/api';
+import { resolveCompanyCurrency } from '../utils/currency';
 
 export default function EmployeeModal({
   isOpen,
   onClose,
   employee = null,
+  activeCompany = null,
   projects = [],
   zohoAccounts = [],
   onSaveEmployee
 }) {
+  const { code: currencyCode, decimals: currencyDecimals } = resolveCompanyCurrency(activeCompany);
+  const amountStep = currencyDecimals === 3 ? '0.001' : currencyDecimals === 2 ? '0.01' : '1';
   const [name, setName] = useState('');
   const [email, setEmail] = useState('');
   const [employeeCode, setEmployeeCode] = useState('');
@@ -205,7 +209,9 @@ export default function EmployeeModal({
               <h3 className="text-base font-extrabold text-slate-900">
                 {employee ? 'Edit Employee Profile' : 'Add New Team Member'}
               </h3>
-              <p className="text-xs text-slate-500">Links dedicated petty cash sub-account in Zoho Books</p>
+              <p className="text-xs text-slate-500">
+                Company: {activeCompany?.name || 'Active Company'} • Strictly 1 company per staff login
+              </p>
             </div>
           </div>
           <button
@@ -317,13 +323,15 @@ export default function EmployeeModal({
 
           {/* Account Balance */}
           <div>
-            <label className="block text-xs font-semibold text-slate-700 mb-1">Petty Cash Opening Balance (OMR)</label>
+            <label className="block text-xs font-semibold text-slate-700 mb-1">
+              Petty Cash Opening Balance ({currencyCode})
+            </label>
             <input
               type="number"
-              step="0.001"
+              step={amountStep}
               value={initialFloat}
               onChange={(e) => setInitialFloat(e.target.value)}
-              placeholder="104.709"
+              placeholder={(0).toFixed(currencyDecimals)}
               className="w-full px-3 py-2.5 rounded-xl border border-slate-200 bg-slate-50/50 text-slate-900 text-sm font-medium focus:ring-2 focus:ring-blue-500 focus:bg-white transition"
             />
           </div>

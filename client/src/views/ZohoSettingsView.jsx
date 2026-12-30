@@ -7,12 +7,15 @@ import {
   ExternalLink,
   ShieldCheck,
   CloudOff,
-  SearchCheck
+  SearchCheck,
+  Building2,
+  Lock
 } from 'lucide-react';
 import { api } from '../utils/api';
 
 export default function ZohoSettingsView({
   zohoStatus,
+  activeCompany = null,
   onRefreshZohoStatus,
   onSyncNow,
   isSyncing
@@ -23,13 +26,15 @@ export default function ZohoSettingsView({
   const [redirectUri, setRedirectUri] = useState(
     typeof window !== 'undefined'
       ? `${window.location.origin}/api/zoho/callback`
-      : 'http://localhost:5000/api/zoho/callback'
+      : 'https://pettycash-pearl.vercel.app/api/zoho/callback'
   );
   const [organizationId, setOrganizationId] = useState('');
   const [organizationName, setOrganizationName] = useState('');
   const [dcRegion, setDcRegion] = useState('com');
   const [mockMode, setMockMode] = useState(false);
 
+  const [organizations, setOrganizations] = useState([]);
+  const [isLoadingOrgs, setIsLoadingOrgs] = useState(false);
   const [accounts, setAccounts] = useState([]);
   const [projects, setProjects] = useState([]);
   const [syncLogs, setSyncLogs] = useState([]);
@@ -39,16 +44,23 @@ export default function ZohoSettingsView({
   const [reconcileResult, setReconcileResult] = useState(null);
 
   useEffect(() => {
+    setOrganizations([]);
+    setReconcileResult(null);
+    setSaveMessage('');
+    setClientSecret('');
+  }, [activeCompany?.id]);
+
+  useEffect(() => {
     if (zohoStatus?.config) {
       const c = zohoStatus.config;
-      if (c.raw_client_id) setClientId(c.raw_client_id);
+      setClientId(c.raw_client_id || '');
       if (c.redirect_uri) setRedirectUri(c.redirect_uri);
       setOrganizationId(c.organization_id || '');
-      setOrganizationName(c.organization_name || '');
+      setOrganizationName(c.organization_name || activeCompany?.name || '');
       setDcRegion(c.dc_region || 'com');
       setMockMode(Boolean(c.mock_mode));
     }
-  }, [zohoStatus]);
+  }, [zohoStatus, activeCompany?.name]);
 
   useEffect(() => {
     if (activeTab === 'accounts') {
@@ -58,7 +70,29 @@ export default function ZohoSettingsView({
     } else if (activeTab === 'logs') {
       api.getSyncLogs().then((res) => setSyncLogs(res.logs || []));
     }
-  }, [activeTab]);
+  }, [activeTab, activeCompany?.id]);
+
+  const handleFetchOrganizations = async () => {
+    setIsLoadingOrgs(true);
+    setSaveMessage('');
+    try {
+      const res = await api.getZohoOrganizations();
+      if (res.success && Array.isArray(res.organizations)) {
+        setOrganizations(res.organizations);
+        if (res.organizations.length === 0) {
+          setSaveMessage('No Zoho Books organizations returned for this OAuth token.');
+        } else {
+          setSaveMessage(`Found ${res.organizations.length} Zoho Books organization(s). Select one below and click Save.`);
+        }
+      } else {
+        setSaveMessage('Error fetching organizations: ' + (res.error || 'Connect OAuth 2.0 first.'));
+      }
+    } catch (err) {
+      setSaveMessage('Error fetching organizations: ' + err.message);
+    } finally {
+      setIsLoadingOrgs(false);
+    }
+  };
 
   const handleSaveSettings = async (e) => {
     e.preventDefault();
@@ -124,10 +158,17 @@ export default function ZohoSettingsView({
             <div className="w-8 h-8 rounded-lg bg-slate-900 text-white flex items-center justify-center">
               <Settings className="w-4 h-4" />
             </div>
-            <h2 className="text-base font-bold text-slate-900">Zoho Books Integration Gateway</h2>
+            <h2 className="text-base font-bold text-slate-900">
+              Zoho Books Gateway — {activeCompany?.name || 'Active Company'}
+            </h2>
+            {activeCompany?.code && (
+              <span className="text-[10px] font-mono font-bold uppercase px-2 py-0.5 rounded bg-slate-100 text-slate-700 border border-slate-200">
+                {activeCompany.code} • {activeCompany.currency_code || 'OMR'}
+              </span>
+            )}
           </div>
           <p className="text-xs text-slate-500 mt-1">
-            Export-Gated Synchronization • Chart of Accounts, Projects & Live Petty Cash Balances
+            Isolated Zoho Books OAuth 2.0 Credentials, Chart of Accounts, Projects & Live Petty Cash Balances for this company
           </p>
         </div>
 
@@ -230,7 +271,7 @@ export default function ZohoSettingsView({
                 )}
               </div>
               <p className="text-xs text-slate-500 mt-0.5">
-                {organizationName || 'Bright Flowers Trading LLC'} • Org ID: {organizationId || 'Not set'}
+                {organizationName || activeCompany?.name || 'Company'} • Org ID: {organizationId || 'Not set'} • DC: .{dcRegion}
               </p>
             </div>
           </div>
@@ -348,11 +389,23 @@ export default function ZohoSettingsView({
 
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
             <div>
-              <label className="block text-xs font-semibold text-slate-700 mb-1">Organization ID</label>
+              <div className="flex items-center justify-between mb-1">
+                <label className="block text-xs font-semibold text-slate-700">Organization ID</label>
+                <button
+                  type="button"
+                  onClick={handleFetchOrganizations}
+                  disabled={isLoadingOrgs}
+                  className="text-[10px] font-bold text-blue-600 hover:underline inline-flex items-center space-x-1 cursor-pointer disabled:opacity-50"
+                >
+                  <Building2 className="w-3 h-3" />
+                  <span>{isLoadingOrgs ? 'Loading...' : 'Fetch Orgs'}</span>
+                </button>
+              </div>
               <input
                 type="text"
                 value={organizationId}
                 onChange={(e) => setOrganizationId(e.target.value)}
+                placeholder="Zoho Organization ID"
                 className="w-full px-3 py-2 rounded-lg border border-slate-200 bg-slate-50/50 text-slate-900 text-xs font-mono"
               />
             </div>
@@ -372,7 +425,7 @@ export default function ZohoSettingsView({
                 onChange={(e) => setDcRegion(e.target.value)}
                 className="w-full px-3 py-2 rounded-lg border border-slate-200 bg-slate-50/50 text-slate-900 text-xs"
               >
-                <option value="com">United States (.com)</option>
+                <option value="com">United States / Global (.com)</option>
                 <option value="in">India (.in)</option>
                 <option value="eu">European Union (.eu)</option>
                 <option value="com.au">Australia (.com.au)</option>
@@ -382,15 +435,64 @@ export default function ZohoSettingsView({
             </div>
           </div>
 
-          <div>
-            <label className="block text-xs font-semibold text-slate-700 mb-1">Authorized Redirect URI</label>
-            <input
-              type="text"
-              value={redirectUri}
-              onChange={(e) => setRedirectUri(e.target.value)}
-              className="w-full px-3 py-2 rounded-lg border border-slate-200 bg-slate-50/50 text-slate-900 text-xs font-mono"
-            />
+          {organizations.length > 0 && (
+            <div className="p-3 rounded-xl bg-blue-50/70 border border-blue-200 space-y-1.5">
+              <label className="block text-[11px] font-bold text-blue-900">
+                Select Zoho Books Organization ({organizations.length} found):
+              </label>
+              <select
+                value={organizationId}
+                onChange={(e) => {
+                  const chosen = organizations.find((o) => String(o.organization_id) === String(e.target.value));
+                  setOrganizationId(e.target.value);
+                  if (chosen?.name) setOrganizationName(chosen.name);
+                }}
+                className="w-full px-3 py-2 rounded-lg border border-blue-200 bg-white text-slate-900 text-xs font-medium"
+              >
+                <option value="">-- Choose Zoho Organization --</option>
+                {organizations.map((o) => (
+                  <option key={o.organization_id} value={String(o.organization_id)}>
+                    {o.name} (ID: {o.organization_id}{o.currency_code ? ` • ${o.currency_code}` : ''})
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 mb-1">
+                Authorized Redirect URI (Shared for All Companies)
+              </label>
+              <input
+                type="text"
+                value={redirectUri}
+                onChange={(e) => setRedirectUri(e.target.value)}
+                className="w-full px-3 py-2 rounded-lg border border-slate-200 bg-slate-50/50 text-slate-900 text-xs font-mono"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 mb-1 flex items-center space-x-1">
+                <Lock className="w-3 h-3 text-slate-400" />
+                <span>Default Locked Expense Account (Auto-Detected)</span>
+              </label>
+              <div className="w-full px-3 py-2 rounded-lg border border-slate-200 bg-slate-100 text-slate-700 text-xs font-mono flex items-center justify-between">
+                <span>{zohoStatus?.config?.default_expense_account_name || 'Other Expenses'}</span>
+                <span className="text-[10px] text-slate-500">
+                  {zohoStatus?.config?.default_expense_account_id || 'Refresh COA to detect'}
+                </span>
+              </div>
+            </div>
           </div>
+
+          {zohoStatus?.webhook_url && (
+            <div className="p-3 rounded-lg bg-slate-50 border border-slate-200 text-[11px] text-slate-600 flex items-center justify-between gap-2 flex-wrap">
+              <span className="font-semibold text-slate-700">Company Webhook URL (Optional):</span>
+              <code className="font-mono text-slate-800 bg-white px-2 py-0.5 rounded border border-slate-200">
+                {zohoStatus.webhook_url}
+              </code>
+            </div>
+          )}
 
           <button
             type="submit"

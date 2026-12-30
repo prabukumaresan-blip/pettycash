@@ -14,7 +14,7 @@ import {
   CloudOff,
   Lock
 } from 'lucide-react';
-import { formatOMR } from '../utils/currency';
+import { formatCurrency, resolveCompanyCurrency } from '../utils/currency';
 import { api } from '../utils/api';
 
 export default function LogExpenseModal({
@@ -22,6 +22,7 @@ export default function LogExpenseModal({
   onClose,
   currentEmployee,
   currentUser = null,
+  activeCompany = null,
   employees = [],
   categories = [],
   projects = [],
@@ -44,17 +45,19 @@ export default function LogExpenseModal({
   const [errorMessage, setErrorMessage] = useState('');
   const fileInputRef = useRef(null);
 
-  const isAdmin = currentUser?.role === 'admin' || currentEmployee?.role === 'admin';
+  const isAdmin = currentUser?.role === 'admin' || Boolean(currentUser?.is_super_admin) || currentEmployee?.role === 'admin';
   const activeEmployee =
     employees.find((e) => e.id === selectedEmployeeId) || currentEmployee || currentUser;
+  const { code: currencyCode, decimals: currencyDecimals } = resolveCompanyCurrency(activeCompany);
+  const fmt = (val, showCode = true, allowNegative = false) =>
+    formatCurrency(val, currencyCode, currencyDecimals, showCode, allowNegative);
 
-  // Fixed non-editable default expense account: Other Expenses
+  // Fixed non-editable default expense account: active company's "Other Expenses"
   const defaultCategory =
-    categories.find((c) => c.account_id === '3095712000000000460') ||
     categories.find((c) => c.account_name && c.account_name.toLowerCase().trim() === 'other expenses') ||
     categories.find((c) => c.account_name && c.account_name.toLowerCase().includes('other expense')) || {
-      account_id: '3095712000000000460',
-      account_name: 'Other Expenses'
+      account_id: activeCompany?.zoho_default_expense_account_id || '',
+      account_name: activeCompany?.zoho_default_expense_account_name || 'Other Expenses'
     };
 
   useEffect(() => {
@@ -100,7 +103,10 @@ export default function LogExpenseModal({
 
   const handleAmountChange = (e) => {
     const val = e.target.value;
-    if (val === '' || /^\d*\.?\d{0,3}$/.test(val)) {
+    const regex = currencyDecimals > 0
+      ? new RegExp(`^\\d*\\.?\\d{0,${currencyDecimals}}$`)
+      : /^\d*$/;
+    if (val === '' || regex.test(val)) {
       setAmount(val);
     }
   };
@@ -240,7 +246,7 @@ export default function LogExpenseModal({
               >
                 {employees.map((emp) => (
                   <option key={emp.id} value={emp.id}>
-                    {emp.name} ({emp.employee_code}) • Available: {formatOMR(emp.available_balance ?? emp.current_balance ?? 0, true, true)}
+                    {emp.name} ({emp.employee_code}) • Available: {fmt(emp.available_balance ?? emp.current_balance ?? 0, true, true)}
                   </option>
                 ))}
               </select>
@@ -251,13 +257,15 @@ export default function LogExpenseModal({
           <div className="bg-slate-50 p-4 rounded-xl border border-slate-200">
             <div className="flex items-center justify-between mb-1.5">
               <label className="text-[11px] font-bold uppercase tracking-wider text-slate-600">
-                Expense Amount (OMR) *
+                Expense Amount ({currencyCode}) *
               </label>
-              <span className="text-[11px] text-slate-400 font-medium">3-decimal Baisa precision</span>
+              <span className="text-[11px] text-slate-400 font-medium">
+                {currencyDecimals}-decimal precision
+              </span>
             </div>
 
             <div className="flex items-baseline space-x-2">
-              <span className="text-2xl font-bold text-slate-400 font-mono">OMR</span>
+              <span className="text-2xl font-bold text-slate-400 font-mono">{currencyCode}</span>
               <input
                 id="expense-amount-input"
                 type="text"
@@ -266,7 +274,7 @@ export default function LogExpenseModal({
                 required
                 value={amount}
                 onChange={handleAmountChange}
-                placeholder="0.000"
+                placeholder={(0).toFixed(currencyDecimals)}
                 className="w-full text-2xl sm:text-3xl font-bold bg-transparent text-slate-900 focus:outline-none placeholder-slate-300 font-mono"
                 autoFocus
               />
@@ -278,10 +286,10 @@ export default function LogExpenseModal({
                 <button
                   key={preset}
                   type="button"
-                  onClick={() => setAmount(preset.toFixed(3))}
+                  onClick={() => setAmount(preset.toFixed(currencyDecimals))}
                   className="px-2.5 py-1 rounded-md bg-white hover:bg-slate-100 text-slate-700 text-xs font-semibold border border-slate-200 shadow-2xs transition cursor-pointer"
                 >
-                  {preset} OMR
+                  {preset} {currencyCode}
                 </button>
               ))}
             </div>
@@ -289,7 +297,7 @@ export default function LogExpenseModal({
             <div className="mt-2.5 pt-2 border-t border-slate-200/80 flex items-center justify-between text-xs text-slate-600">
               <span>Available Balance Preview:</span>
               <span className="font-mono font-bold text-slate-900">
-                {formatOMR(currentBal, true, true)} → {formatOMR(remainingBal, true, true)}
+                {fmt(currentBal, true, true)} → {fmt(remainingBal, true, true)}
               </span>
             </div>
           </div>

@@ -1,6 +1,7 @@
-// Centralized API client — Export-Gated Zoho Books Synchronization Architecture
+// Centralized API client — Multi-Company Export-Gated Zoho Books Architecture
 
 const BASE_URL = '/api';
+const ACTIVE_COMPANY_KEY = 'petty_cash_active_company_id';
 
 function getStoredUser() {
   if (typeof window === 'undefined') return null;
@@ -11,12 +12,41 @@ function getStoredUser() {
   }
 }
 
+function getActiveCompanyId() {
+  if (typeof window === 'undefined') return null;
+  try {
+    const user = getStoredUser();
+    // Non-super-admin users are strictly locked to their single assigned company
+    if (user && !user.is_super_admin && user.company_id) {
+      return user.company_id;
+    }
+    return localStorage.getItem(ACTIVE_COMPANY_KEY) || user?.company_id || null;
+  } catch {
+    return null;
+  }
+}
+
+function setActiveCompanyId(companyId) {
+  if (typeof window === 'undefined') return;
+  try {
+    if (companyId) {
+      localStorage.setItem(ACTIVE_COMPANY_KEY, companyId);
+    } else {
+      localStorage.removeItem(ACTIVE_COMPANY_KEY);
+    }
+  } catch {}
+}
+
 function getAuthHeaders() {
   const user = getStoredUser();
+  const companyId = getActiveCompanyId();
   const headers = {};
   if (user && user.id) {
     headers['x-employee-id'] = user.id;
     headers['Authorization'] = `Bearer pc-token-${user.id}`;
+  }
+  if (companyId) {
+    headers['x-company-id'] = companyId;
   }
   return headers;
 }
@@ -73,7 +103,6 @@ function triggerBlobDownload(blob, filename) {
   }, 2000);
 }
 
-// One-time cleanup of legacy localStorage state workarounds from pre-redesign versions
 function purgeLegacySyncCaches() {
   if (typeof window === 'undefined') return;
   try {
@@ -83,6 +112,15 @@ function purgeLegacySyncCaches() {
 }
 
 export const api = {
+  // Active Company Context Helpers
+  getActiveCompanyId() {
+    return getActiveCompanyId();
+  },
+
+  setActiveCompanyId(companyId) {
+    setActiveCompanyId(companyId);
+  },
+
   // Authentication
   getStoredUser() {
     return getStoredUser();
@@ -93,6 +131,7 @@ export const api = {
     try {
       localStorage.removeItem('petty_cash_user');
       localStorage.removeItem('cached_expenses');
+      localStorage.removeItem(ACTIVE_COMPANY_KEY);
     } catch {}
 
     const res = await fetch(`${BASE_URL}/auth/login`, {
@@ -107,7 +146,14 @@ export const api = {
         token: data.token
       };
       localStorage.setItem('petty_cash_user', JSON.stringify(userSession));
-      return { success: true, user: userSession };
+      const initialCompanyId = data.company?.id || data.employee.company_id || null;
+      if (initialCompanyId) setActiveCompanyId(initialCompanyId);
+      return {
+        success: true,
+        user: userSession,
+        company: data.company || null,
+        companies: data.companies || (data.company ? [data.company] : [])
+      };
     }
     return data;
   },
@@ -121,7 +167,19 @@ export const api = {
         const current = getStoredUser() || {};
         const updated = { ...current, ...data.employee };
         localStorage.setItem('petty_cash_user', JSON.stringify(updated));
-        return { success: true, user: updated };
+        const availableList = data.companies || (data.company ? [data.company] : []);
+        const currentActive = getActiveCompanyId();
+        if (!updated.is_super_admin) {
+          setActiveCompanyId(updated.company_id || data.company?.id);
+        } else if (!currentActive || (availableList.length > 0 && !availableList.some(c => c.id === currentActive))) {
+          setActiveCompanyId(data.company?.id || availableList[0]?.id || updated.company_id);
+        }
+        return {
+          success: true,
+          user: updated,
+          company: data.company || null,
+          companies: availableList
+        };
       }
       return data;
     } catch (err) {
@@ -137,6 +195,7 @@ export const api = {
       }
       localStorage.removeItem('petty_cash_user');
       localStorage.removeItem('cached_expenses');
+      localStorage.removeItem(ACTIVE_COMPANY_KEY);
       purgeLegacySyncCaches();
       const keys = Object.keys(localStorage);
       for (const k of keys) {
@@ -162,7 +221,47 @@ export const api = {
     }
   },
 
-  // Employees
+  // Companies (Multi-Company Management)
+  async getCompanies(includeInactive = false) {
+    const url = includeInactive ? `${BASE_URL}/companies?include_inactive=true` : `${BASE_URL}/companies`;
+    const res = await fetchWithAuth(url);
+    return await safeJson(res);
+  },
+
+  async getCompany(id) {
+    const res = await fetchWithAuth(`${BASE_URL}/companies/${id}`);
+    return await safeJson(res);
+  },
+
+  async saveCompany(company) {
+    const isEdit = Boolean(company.id);
+    const url = isEdit ? `${BASE_URL}/companies/${company.id}` : `${BASE_URL}/companies`;
+    const res = await fetchWithAuth(url, {
+      method: isEdit ? 'PUT' : 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(company)
+    });
+    return await safeJson(res);
+  },
+
+  async uploadCompanyLogo(companyId, file) {
+    const formData = new FormData();
+    formData.append('logo', file);
+    const res = await fetchWithAuth(`${BASE_URL}/companies/${companyId}/upload-logo`, {
+      method: 'POST',
+      body: formData
+    });
+    return await safeJson(res);
+  },
+
+  async deleteCompany(id, hard = false) {
+    const res = await fetchWithAuth(`${BASE_URL}/companies/${id}?hardDelete=${hard}`, {
+      method: 'DELETE'
+    });
+    return await safeJson(res);
+  },
+
+  // Employees (scoped to active company)
   async getEmployees(forceRefresh = false) {
     const url = forceRefresh ? `${BASE_URL}/employees?refresh=true` : `${BASE_URL}/employees`;
     const res = await fetchWithAuth(url);
@@ -209,7 +308,7 @@ export const api = {
     return await safeJson(res);
   },
 
-  // Expenses (100% server-authoritative; offline read fallback only when network is unreachable)
+  // Expenses (100% server-authoritative, scoped by active company)
   async getExpenses(filters = {}) {
     const params = new URLSearchParams();
     Object.keys(filters).forEach(k => {
@@ -219,7 +318,8 @@ export const api = {
     });
 
     const user = getStoredUser();
-    const cacheKey = user && user.id ? `cached_expenses_${user.id}` : 'cached_expenses';
+    const companyId = getActiveCompanyId() || 'default';
+    const cacheKey = user && user.id ? `cached_expenses_${companyId}_${user.id}` : `cached_expenses_${companyId}`;
 
     try {
       const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
@@ -336,11 +436,13 @@ export const api = {
     return await safeJson(res);
   },
 
-  // Offline Draft Queue (syncs drafts to app server only — NOT to Zoho Books!)
+  // Offline Draft Queue (remembers company_id)
   queueOfflineExpense(formData) {
     const user = getStoredUser();
+    const companyId = getActiveCompanyId();
     const offlineItem = {
       id: 'offline-' + Date.now(),
+      company_id: companyId,
       employee_id: formData.get('employee_id') || user?.id,
       expense_date: formData.get('expense_date') || new Date().toISOString().split('T')[0],
       amount: parseFloat(formData.get('amount')),
@@ -388,12 +490,14 @@ export const api = {
       try {
         const formData = new FormData();
         Object.keys(item).forEach(key => {
-          if (key !== 'id' && item[key] !== null && item[key] !== undefined) {
+          if (key !== 'id' && key !== 'company_id' && item[key] !== null && item[key] !== undefined) {
             formData.append(key, item[key]);
           }
         });
+        const extraHeaders = item.company_id ? { 'x-company-id': item.company_id } : {};
         const res = await fetchWithAuth(`${BASE_URL}/expenses`, {
           method: 'POST',
+          headers: extraHeaders,
           body: formData
         });
         if (res.ok) {
@@ -410,7 +514,7 @@ export const api = {
     return { synced, remaining: remaining.length };
   },
 
-  // Zoho Books Reference Data & Settings
+  // Zoho Books Reference Data & Settings (scoped to active company)
   async getZohoStatus() {
     const res = await fetchWithAuth(`${BASE_URL}/zoho/status`);
     return await safeJson(res);
@@ -418,6 +522,11 @@ export const api = {
 
   async getZohoAuthUrl() {
     const res = await fetchWithAuth(`${BASE_URL}/zoho/auth-url`);
+    return await safeJson(res);
+  },
+
+  async getZohoOrganizations() {
+    const res = await fetchWithAuth(`${BASE_URL}/zoho/organizations`);
     return await safeJson(res);
   },
 
@@ -430,7 +539,6 @@ export const api = {
     return await safeJson(res);
   },
 
-  // Refreshes Read-Only Reference Data (Chart of Accounts, Projects, Contacts, Live Zoho Balances)
   async triggerZohoSync() {
     const res = await fetchWithAuth(`${BASE_URL}/zoho/sync`, {
       method: 'POST'
@@ -438,7 +546,6 @@ export const api = {
     return await safeJson(res);
   },
 
-  // Admin-only reconciliation of already-exported expenses against Zoho Books
   async reconcileExportedExpenses() {
     const res = await fetchWithAuth(`${BASE_URL}/zoho/reconcile`, {
       method: 'POST'
@@ -480,11 +587,6 @@ export const api = {
     return await safeJson(res);
   },
 
-  /**
-   * PRIMARY EXPORT GATEWAY:
-   * Syncs selected expenses to Zoho Books and locks them as exported.
-   * Returns exact per-item success/failure details.
-   */
   async exportAndSyncExpenses(expenseIds, reportId = null) {
     const res = await fetchWithAuth(`${BASE_URL}/reports/export-and-sync`, {
       method: 'POST',
@@ -497,7 +599,6 @@ export const api = {
     return await safeJson(res);
   },
 
-  // Fetch PDF Statement as a Blob URL for inline viewing inside Export Center
   async previewPdfReport(filters = {}, targetExpenses = null) {
     const user = getStoredUser();
     const expenseIds = targetExpenses && Array.isArray(targetExpenses)
@@ -508,6 +609,7 @@ export const api = {
       ...filters,
       inline: 'true',
       auth_user_id: user?.id,
+      company_id: getActiveCompanyId() || undefined,
       expense_ids: expenseIds.length > 0 ? expenseIds : undefined,
       mark_exported: 'false'
     };
@@ -527,7 +629,6 @@ export const api = {
     return window.URL.createObjectURL(blob);
   },
 
-  // Download PDF Statement (pass mark_exported: 'false' when already synced via exportAndSyncExpenses or reprinting)
   async downloadPdfReport(filters = {}, targetExpenses = null) {
     const user = getStoredUser();
     const expenseIds = targetExpenses && Array.isArray(targetExpenses)
@@ -537,6 +638,7 @@ export const api = {
     const payload = {
       ...filters,
       auth_user_id: user?.id,
+      company_id: getActiveCompanyId() || undefined,
       expense_ids: expenseIds.length > 0 ? expenseIds : undefined,
       mark_exported: filters.mark_exported !== undefined ? filters.mark_exported : 'false'
     };
@@ -558,7 +660,6 @@ export const api = {
     return true;
   },
 
-  // Download CSV Spreadsheet
   async downloadCsvReport(filters = {}, targetExpenses = null) {
     const user = getStoredUser();
     const expenseIds = targetExpenses && Array.isArray(targetExpenses)
@@ -568,6 +669,7 @@ export const api = {
     const payload = {
       ...filters,
       auth_user_id: user?.id,
+      company_id: getActiveCompanyId() || undefined,
       expense_ids: expenseIds.length > 0 ? expenseIds : undefined,
       mark_exported: filters.mark_exported !== undefined ? filters.mark_exported : 'false'
     };

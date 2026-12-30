@@ -12,12 +12,13 @@ import {
   ShieldCheck
 } from 'lucide-react';
 import { api } from '../utils/api';
-import { formatOMR } from '../utils/currency';
+import { formatCurrency, resolveCompanyCurrency } from '../utils/currency';
 
 export default function ExportSyncModal({
   isOpen,
   expenses = [],
   employees = [],
+  activeCompany = null,
   zohoStatus = null,
   defaultFormat = 'pdf',
   defaultReportId = null,
@@ -25,6 +26,8 @@ export default function ExportSyncModal({
   onComplete,
   onGoToExportCenter
 }) {
+  const { code: currencyCode, decimals: currencyDecimals } = resolveCompanyCurrency(activeCompany);
+  const fmt = (val) => formatCurrency(val, currencyCode, currencyDecimals);
   const [phase, setPhase] = useState('review'); // 'review' | 'syncing' | 'result'
   const [selectedFormat, setSelectedFormat] = useState(defaultFormat || 'pdf');
   const [syncResult, setSyncResult] = useState(null);
@@ -176,7 +179,7 @@ export default function ExportSyncModal({
                 )}
               </div>
               <p className="text-[11px] text-slate-300 mt-0.5">
-                Expenses sync to Zoho Books strictly at export time — zero premature entries
+                {activeCompany?.name || 'Active Company'} • Syncs to this company&apos;s Zoho Books strictly at export time
               </p>
             </div>
           </div>
@@ -215,7 +218,7 @@ export default function ExportSyncModal({
                 <div className="p-3 rounded-xl bg-slate-50 border border-slate-200">
                   <span className="text-[10px] font-bold uppercase tracking-wider text-slate-500">Total Claim</span>
                   <div className="text-lg font-bold font-mono text-slate-900 mt-0.5">
-                    {formatOMR(analysis.totalAmount)}
+                    {fmt(analysis.totalAmount)}
                   </div>
                 </div>
                 <div className="p-3 rounded-xl bg-blue-50/70 border border-blue-200">
@@ -347,7 +350,7 @@ export default function ExportSyncModal({
                               )}
                             </td>
                             <td className="py-2 px-3 text-right font-mono font-bold text-slate-900 whitespace-nowrap">
-                              {formatOMR(exp.amount)}
+                              {fmt(exp.amount)}
                             </td>
                           </tr>
                         );
@@ -432,7 +435,7 @@ export default function ExportSyncModal({
                       <div key={item.id} className="p-3 text-xs">
                         <div className="flex items-center justify-between">
                           <span className="font-bold text-slate-900">{item.description}</span>
-                          <span className="font-mono font-bold text-slate-900">{formatOMR(item.amount)}</span>
+                          <span className="font-mono font-bold text-slate-900">{fmt(item.amount)}</span>
                         </div>
                         <p className="text-rose-700 text-[11px] mt-0.5 font-medium">{item.error}</p>
                       </div>
@@ -482,7 +485,7 @@ export default function ExportSyncModal({
                           </div>
                         </div>
                         <span className="font-mono font-bold text-emerald-800 shrink-0">
-                          {formatOMR(item.amount)}
+                          {fmt(item.amount)}
                         </span>
                       </div>
                     ))}

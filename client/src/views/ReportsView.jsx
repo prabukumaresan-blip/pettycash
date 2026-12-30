@@ -17,16 +17,19 @@ import {
   FileSpreadsheet
 } from 'lucide-react';
 import { api } from '../utils/api';
-import { formatOMR } from '../utils/currency';
+import { formatCurrency, resolveCompanyCurrency } from '../utils/currency';
 
 export default function ReportsView({
   expenses: allExpenses = [],
   employees = [],
   currentUser,
+  activeCompany = null,
   onRequestRecall,
   onViewReceipt
 }) {
-  const isAdmin = currentUser?.role === 'admin';
+  const isAdmin = currentUser?.role === 'admin' || Boolean(currentUser?.is_super_admin);
+  const { code: currencyCode, decimals: currencyDecimals } = resolveCompanyCurrency(activeCompany);
+  const fmt = (val) => formatCurrency(val, currencyCode, currencyDecimals);
   const [startDate, setStartDate] = useState('');
   const [endDate, setEndDate] = useState('');
   const [selectedEmployeeId, setSelectedEmployeeId] = useState(!isAdmin && currentUser?.id ? currentUser.id : '');
@@ -38,6 +41,11 @@ export default function ReportsView({
 
   // Inline PDF Preview Modal state
   const [pdfPreview, setPdfPreview] = useState(null); // { title, url, report }
+
+  useEffect(() => {
+    if (isAdmin) setSelectedEmployeeId('');
+    setExpandedFileIds(new Set());
+  }, [activeCompany?.id, isAdmin]);
 
   // Clean up object URL when closing PDF preview
   useEffect(() => {
@@ -222,7 +230,7 @@ export default function ReportsView({
               Total Exported
             </span>
             <span className="text-lg font-bold font-mono text-slate-900">
-              {formatOMR(totalAmountAll)}
+              {fmt(totalAmountAll)}
             </span>
           </div>
           <div className="pl-4 border-l border-slate-200">
@@ -333,7 +341,7 @@ export default function ReportsView({
                   <th className="py-3 px-3 w-36">Staff</th>
                   <th className="py-3 px-3 w-36">Exported Date</th>
                   <th className="py-3 px-3 w-24 text-center">Logs</th>
-                  <th className="py-3 px-3 w-32 text-right">Total (OMR)</th>
+                  <th className="py-3 px-3 w-32 text-right">Total ({currencyCode})</th>
                   <th className="py-3 px-3 w-32 text-center">Zoho Sync</th>
                   <th className="py-3 px-4 w-56 text-right">File Actions</th>
                 </tr>
@@ -405,7 +413,7 @@ export default function ReportsView({
                         </td>
 
                         <td className="py-3.5 px-3 text-right font-mono font-bold text-slate-900 whitespace-nowrap">
-                          {formatOMR(file.totalAmount)}
+                          {fmt(file.totalAmount)}
                         </td>
 
                         <td className="py-3.5 px-3 text-center whitespace-nowrap">
@@ -467,7 +475,7 @@ export default function ReportsView({
                                     Expense Logs in {file.fileName}
                                   </span>
                                   <span className="text-slate-500">
-                                    ({file.expenses.length} items • {formatOMR(file.totalAmount)})
+                                    ({file.expenses.length} items • {fmt(file.totalAmount)})
                                   </span>
                                 </div>
                               </div>
@@ -498,7 +506,7 @@ export default function ReportsView({
                                         <td className="py-2 px-3 font-semibold text-slate-900">{exp.description}</td>
                                         <td className="py-2 px-3 text-slate-600">{exp.project_name || 'General'}</td>
                                         <td className="py-2 px-3 text-right font-mono font-bold text-slate-900 whitespace-nowrap">
-                                          {formatOMR(exp.amount)}
+                                          {fmt(exp.amount)}
                                         </td>
                                         <td className="py-2 px-3 text-center whitespace-nowrap">
                                           <span

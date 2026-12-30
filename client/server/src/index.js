@@ -10,6 +10,7 @@ const fs = require('fs');
 require('dotenv').config();
 
 const authRoutes = require('./routes/authRoutes');
+const companyRoutes = require('./routes/companyRoutes');
 const employeeRoutes = require('./routes/employeeRoutes');
 const expenseRoutes = require('./routes/expenseRoutes');
 const zohoRoutes = require('./routes/zohoRoutes');
@@ -25,7 +26,7 @@ const PORT = process.env.PORT || 5000;
 app.use(cors());
 
 // Strict No-Cache middleware for all dynamic API endpoints to eliminate browser caching issues
-app.use(['/api', '/auth', '/employees', '/expenses', '/zoho', '/reports', '/webhooks'], (req, res, next) => {
+app.use(['/api', '/auth', '/companies', '/employees', '/expenses', '/zoho', '/reports', '/webhooks'], (req, res, next) => {
   res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate, max-age=0');
   res.setHeader('Pragma', 'no-cache');
   res.setHeader('Expires', '0');
@@ -75,6 +76,7 @@ app.get(['/api/health', '/health'], async (req, res) => {
 
 // API Routes (support both /api/* and /* if prefix is stripped)
 app.use(['/api/auth', '/auth'], authRoutes);
+app.use(['/api/companies', '/companies'], companyRoutes);
 app.use(['/api/employees', '/employees'], employeeRoutes);
 app.use(['/api/expenses', '/expenses'], expenseRoutes);
 app.use(['/api/zoho', '/zoho'], zohoRoutes);

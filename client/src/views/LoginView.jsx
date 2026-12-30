@@ -1,13 +1,13 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState } from 'react';
 import {
-  Wallet,
   Lock,
   ArrowRight,
   ShieldCheck,
   User,
   Eye,
   EyeOff,
-  AlertCircle
+  AlertCircle,
+  Building2
 } from 'lucide-react';
 import { api } from '../utils/api';
 
@@ -36,7 +36,7 @@ export default function LoginView({ onLoginSuccess }) {
     try {
       const res = await api.login(identifier, password);
       if (res.success && res.user) {
-        onLoginSuccess(res.user);
+        onLoginSuccess(res.user, res.company, res.companies);
       } else {
         setError(res.error || 'Invalid credentials. Please try again.');
       }
@@ -49,38 +49,37 @@ export default function LoginView({ onLoginSuccess }) {
 
   return (
     <div className="min-h-screen bg-slate-950 flex flex-col justify-center items-center px-4 py-12 relative overflow-hidden font-sans">
-      {/* Subtle corporate ambient structure */}
       <div className="absolute inset-0 bg-[radial-gradient(#1e293b_1px,transparent_1px)] [background-size:24px_24px] opacity-40 pointer-events-none"></div>
 
       <div className="relative z-10 w-full max-w-md">
-        {/* Brand Header */}
+        {/* Multi-Company Neutral Brand Header */}
         <div className="text-center mb-8">
-          <div className="inline-flex items-center justify-center w-20 h-20 rounded-2xl bg-white shadow-lg p-2.5 mb-4 border border-slate-700">
-            <img src="/logo-192.png" alt="Bright Flowers Logo" className="w-full h-full object-contain" />
+          <div className="inline-flex items-center justify-center w-16 h-16 rounded-2xl bg-white shadow-lg p-2.5 mb-4 border border-slate-700">
+            <img src="/logo-192.png" alt="PettyCash Pro" className="w-full h-full object-contain" />
           </div>
           <div className="flex items-center justify-center space-x-2">
             <h1 className="text-2xl font-bold tracking-tight text-white">
-              Bright Flowers
+              PettyCash Pro
             </h1>
-            <span className="text-[10px] font-semibold uppercase tracking-wider px-2 py-0.5 rounded bg-slate-800 text-slate-300 border border-slate-700">
-              Trading LLC
+            <span className="text-[10px] font-semibold uppercase tracking-wider px-2 py-0.5 rounded bg-blue-600/20 text-blue-300 border border-blue-500/30">
+              Multi-Company
             </span>
           </div>
           <p className="text-xs font-normal text-slate-400 mt-1">
-            Enterprise Petty Cash & Purchase Management
+            Enterprise Petty Cash & Export-Gated Zoho Books Portal
           </p>
           <div className="inline-flex items-center space-x-1.5 px-2.5 py-1 rounded-md bg-slate-900 text-slate-300 border border-slate-800 text-[11px] font-medium mt-3">
-            <span className="w-1.5 h-1.5 rounded-full bg-emerald-500"></span>
-            <span>Zoho Books Financial Portal</span>
+            <Building2 className="w-3.5 h-3.5 text-emerald-400" />
+            <span>Automatic Company & Zoho Books Routing</span>
           </div>
         </div>
 
         {/* Login Card */}
         <div className="bg-white rounded-xl p-6 sm:p-8 shadow-sm border border-slate-200 text-slate-800">
           <div className="mb-6 pb-4 border-b border-slate-100">
-            <h2 className="text-base font-bold text-slate-900">Account Authentication</h2>
+            <h2 className="text-base font-bold text-slate-900">Sign In to Your Company Workspace</h2>
             <p className="text-xs text-slate-500 mt-0.5">
-              Enter your corporate credentials to access your ledger
+              Enter your corporate email or employee code
             </p>
           </div>
 
@@ -92,7 +91,6 @@ export default function LoginView({ onLoginSuccess }) {
           )}
 
           <form onSubmit={handleLogin} className="space-y-4">
-            {/* Identifier (Email or Employee Code) */}
             <div>
               <label className="block text-xs font-semibold text-slate-700 uppercase tracking-wider mb-1.5">
                 Employee Code or Email
@@ -105,7 +103,7 @@ export default function LoginView({ onLoginSuccess }) {
                   type="text"
                   value={identifier}
                   onChange={(e) => setIdentifier(e.target.value)}
-                  placeholder="e.g. EMP-002 or finance@brightflowers.com"
+                  placeholder="e.g. EMP-002 or staff@company.com"
                   autoFocus
                   required
                   className="w-full pl-10 pr-3 py-2 rounded-lg border border-slate-200 bg-slate-50/50 text-slate-900 text-sm focus:outline-none focus:ring-1 focus:ring-slate-400 focus:border-slate-400 focus:bg-white transition"
@@ -113,7 +111,6 @@ export default function LoginView({ onLoginSuccess }) {
               </div>
             </div>
 
-            {/* Password */}
             <div>
               <div className="flex items-center justify-between mb-1.5">
                 <label className="block text-xs font-semibold text-slate-700 uppercase tracking-wider">
@@ -135,14 +132,13 @@ export default function LoginView({ onLoginSuccess }) {
                 <button
                   type="button"
                   onClick={() => setShowPassword(!showPassword)}
-                  className="absolute inset-y-0 right-0 pr-3.5 flex items-center text-slate-400 hover:text-slate-600 transition"
+                  className="absolute inset-y-0 right-0 pr-3.5 flex items-center text-slate-400 hover:text-slate-600 transition cursor-pointer"
                 >
                   {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
                 </button>
               </div>
             </div>
 
-            {/* Submit Button */}
             <button
               type="submit"
               disabled={isLoading}
@@ -159,10 +155,9 @@ export default function LoginView({ onLoginSuccess }) {
             </button>
           </form>
 
-          {/* Security Note */}
           <div className="mt-5 pt-4 border-t border-slate-100 flex items-center space-x-1.5 text-[11px] text-slate-500 font-medium justify-center">
             <ShieldCheck className="w-3.5 h-3.5 text-slate-400" />
-            <span>Authenticated session encrypted with Zoho Books & Supabase</span>
+            <span>Isolated Multi-Company Zoho Books & Supabase Ledger</span>
           </div>
         </div>
       </div>

@@ -4,18 +4,52 @@ const path = require('path');
 const fs = require('fs');
 const { Parser } = require('json2csv');
 const PDFDocument = require('pdfkit');
-const { db } = require('../config/supabase');
+const { db, DEFAULT_COMPANY_ID } = require('../config/supabase');
 const syncService = require('../services/syncService');
 
-// Helper to filter expenses
-async function getFilteredExpenses(query, user) {
+const UPLOAD_DIR = process.env.VERCEL === '1'
+  ? path.join('/tmp', 'uploads')
+  : path.join(__dirname, '../../uploads');
+
+// Resolve active company for report headers, currency, and tenant scoping
+async function resolveReportCompany(req, payload = {}) {
+  if (req.company) return req.company;
+  const cid = req.companyId || payload.company_id || DEFAULT_COMPANY_ID;
+  const comp = await db.getCompanyById(cid);
+  return comp || {
+    id: cid,
+    name: 'Bright Flowers Trading LLC',
+    code: 'BFT',
+    currency_code: 'OMR',
+    currency_decimals: 3,
+    logo_url: '/logo-192.png'
+  };
+}
+
+// Resolve a readable local logo file path for PDFKit if available
+function resolveLocalLogoPath(company) {
+  if (company?.logo_url && company.logo_url.startsWith('/uploads/')) {
+    const fileName = path.basename(company.logo_url);
+    const uploadCandidate = path.join(UPLOAD_DIR, fileName);
+    if (fs.existsSync(uploadCandidate)) return uploadCandidate;
+  }
+  if (!company?.id || company.id === DEFAULT_COMPANY_ID || company.logo_url === '/logo-192.png') {
+    const defaultLogo = path.join(__dirname, '../assets/logo.png');
+    if (fs.existsSync(defaultLogo)) return defaultLogo;
+  }
+  return null;
+}
+
+// Helper to filter expenses strictly scoped to companyId
+async function getFilteredExpenses(query, user, companyId) {
+  const cid = companyId || DEFAULT_COMPANY_ID;
   let effectiveUser = user;
   if (!effectiveUser && query.auth_user_id) {
     effectiveUser = await db.getEmployeeById(query.auth_user_id);
   }
 
   let effectiveEmployeeId = query.employee_id;
-  if (effectiveUser && effectiveUser.role === 'employee') {
+  if (effectiveUser && !effectiveUser.is_super_admin && effectiveUser.role === 'employee') {
     effectiveEmployeeId = effectiveUser.id;
   }
 
@@ -23,8 +57,8 @@ async function getFilteredExpenses(query, user) {
     const idList = Array.isArray(query.expense_ids)
       ? query.expense_ids.map(String)
       : String(query.expense_ids).split(',').map(s => s.trim()).filter(Boolean);
-    const matched = await db.getExpensesByIds(idList);
-    if (effectiveUser && effectiveUser.role === 'employee') {
+    const matched = await db.getExpensesByIds(idList, cid);
+    if (effectiveUser && !effectiveUser.is_super_admin && effectiveUser.role === 'employee') {
       return matched.filter(e => e.employee_id === effectiveUser.id);
     }
     return matched;
@@ -42,6 +76,7 @@ async function getFilteredExpenses(query, user) {
   } = query;
 
   let expenses = await db.getExpenses({
+    company_id: cid,
     employee_id: effectiveEmployeeId,
     project_id,
     start_date,
@@ -61,14 +96,15 @@ async function getFilteredExpenses(query, user) {
   return expenses;
 }
 
-// GET Report data & summaries (read-only)
+// GET Report data & summaries (read-only, scoped to active company)
 router.get('/', async (req, res) => {
   try {
+    const cid = req.companyId || DEFAULT_COMPANY_ID;
     if (req.query.resync === 'true') {
-      await syncService.syncReferenceData();
+      await syncService.syncReferenceData(cid);
     }
 
-    const expenses = await getFilteredExpenses(req.query, req.user);
+    const expenses = await getFilteredExpenses(req.query, req.user, cid);
 
     const totalAmount = expenses.reduce((sum, e) => sum + parseFloat(e.amount || 0), 0);
     const syncedCount = expenses.filter(e => e.sync_status === 'synced').length;
@@ -88,6 +124,7 @@ router.get('/', async (req, res) => {
 
     res.json({
       success: true,
+      company_id: cid,
       meta: {
         total_records: expenses.length,
         total_amount: totalAmount,
@@ -111,13 +148,14 @@ router.get('/', async (req, res) => {
 
 /**
  * POST /api/reports/export-and-sync
- * PRIMARY EXPORT GATEWAY:
- * Syncs all selected unsynced/modified expenses to Zoho Books and locks them as exported.
- * Returns exact per-item sync results (synced, updated, already_synced, failed) + refreshed balances.
+ * PRIMARY EXPORT GATEWAY (per company):
+ * Syncs all selected unsynced/modified expenses to the active company's Zoho Books account
+ * and locks them as exported.
  */
 router.post('/export-and-sync', async (req, res) => {
   res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate, max-age=0');
   try {
+    const cid = req.companyId || DEFAULT_COMPANY_ID;
     const { expense_ids, report_id } = req.body;
     if (!Array.isArray(expense_ids) || expense_ids.length === 0) {
       return res.status(400).json({
@@ -126,7 +164,7 @@ router.post('/export-and-sync', async (req, res) => {
       });
     }
 
-    const result = await syncService.syncExpensesForExport(expense_ids, {
+    const result = await syncService.syncExpensesForExport(cid, expense_ids, {
       user: req.user,
       reportId: report_id || null
     });
@@ -138,16 +176,17 @@ router.post('/export-and-sync', async (req, res) => {
   }
 });
 
-// Backward-compatible POST /api/reports/mark-exported — STRICTLY routes through Zoho export sync!
+// Backward-compatible POST /api/reports/mark-exported — STRICTLY routes through company Zoho export sync!
 router.post('/mark-exported', async (req, res) => {
   res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate, max-age=0');
   try {
+    const cid = req.companyId || DEFAULT_COMPANY_ID;
     const { expense_ids, report_id } = req.body;
     if (!Array.isArray(expense_ids) || expense_ids.length === 0) {
       return res.status(400).json({ success: false, error: 'expense_ids array is required' });
     }
 
-    const result = await syncService.syncExpensesForExport(expense_ids, {
+    const result = await syncService.syncExpensesForExport(cid, expense_ids, {
       user: req.user,
       reportId: report_id || null
     });
@@ -166,16 +205,18 @@ router.post('/mark-exported', async (req, res) => {
 });
 
 // CSV Export Handler (GET and POST)
-// If mark_exported !== 'false' and any selected expense is not yet exported/synced,
-// runs syncService.syncExpensesForExport FIRST so Zoho sync always precedes file generation.
 const handleCsvExport = async (req, res) => {
   try {
     const payload = req.method === 'POST' ? { ...req.query, ...req.body } : req.query;
+    const company = await resolveReportCompany(req, payload);
+    const cid = company.id || DEFAULT_COMPANY_ID;
+    const currencyCode = company.currency_code || 'OMR';
+    const decimals = Number.isInteger(company.currency_decimals) ? company.currency_decimals : 3;
 
-    let expenses = await getFilteredExpenses(payload, req.user);
+    let expenses = await getFilteredExpenses(payload, req.user, cid);
     if (expenses.length === 0 && Array.isArray(payload.expenses) && payload.expenses.length > 0) {
       const ids = payload.expenses.map(e => e.id).filter(Boolean);
-      expenses = ids.length ? await db.getExpensesByIds(ids) : payload.expenses;
+      expenses = ids.length ? await db.getExpensesByIds(ids, cid) : payload.expenses;
     }
 
     if (expenses.length === 0) {
@@ -191,7 +232,7 @@ const handleCsvExport = async (req, res) => {
         .map(e => e.id);
 
       if (needsExportIds.length > 0) {
-        const syncResult = await syncService.syncExpensesForExport(needsExportIds, {
+        const syncResult = await syncService.syncExpensesForExport(cid, needsExportIds, {
           user: req.user,
           reportId: payload.report_id || null
         });
@@ -202,14 +243,14 @@ const handleCsvExport = async (req, res) => {
             sync_result: syncResult
           });
         }
-        // Reload freshly synced expenses so CSV includes live Zoho IDs and numbers
         const allIds = expenses.map(e => e.id);
-        const refreshed = await db.getExpensesByIds(allIds);
+        const refreshed = await db.getExpensesByIds(allIds, cid);
         expenses = refreshed.filter(e => e.is_exported && e.sync_status === 'synced');
       }
     }
 
     const fields = [
+      { label: 'Company', value: () => company.name || 'Company' },
       { label: 'Report ID', value: row => row.report_id || '—' },
       { label: 'Date', value: 'expense_date' },
       { label: 'Employee', value: 'employee_name' },
@@ -217,7 +258,7 @@ const handleCsvExport = async (req, res) => {
       { label: 'Expense Account', value: row => row.category_name || 'Other Expenses' },
       { label: 'Project', value: row => row.project_name || 'General Operations' },
       { label: 'Invoice Number', value: row => row.invoice_number || 'N/A' },
-      { label: 'Amount (OMR)', value: row => parseFloat(row.amount || 0).toFixed(3) },
+      { label: `Amount (${currencyCode})`, value: row => parseFloat(row.amount || 0).toFixed(decimals) },
       { label: 'Description', value: 'description' },
       { label: 'Zoho Books Expense ID', value: row => row.zoho_journal_id || 'Not Synced' },
       { label: 'Zoho Voucher No.', value: row => (row.zoho_journal_number && row.zoho_journal_number !== 'N/A') ? row.zoho_journal_number : '—' },
@@ -241,15 +282,21 @@ router.get('/export/csv', handleCsvExport);
 router.post('/export/csv', handleCsvExport);
 
 // PDF Export Handler (GET and POST)
-// Syncs unsynced expenses first if mark_exported !== 'false', then renders executive PDF statement with confirmed Zoho IDs.
+// Syncs unsynced expenses to the active company's Zoho Books first if mark_exported !== 'false',
+// then renders executive PDF statement branded dynamically for that company.
 const handlePdfExport = async (req, res) => {
   try {
     const payload = req.method === 'POST' ? { ...req.query, ...req.body } : req.query;
+    const company = await resolveReportCompany(req, payload);
+    const cid = company.id || DEFAULT_COMPANY_ID;
+    const companyName = company.name || 'Company';
+    const currencyCode = company.currency_code || 'OMR';
+    const decimals = Number.isInteger(company.currency_decimals) ? company.currency_decimals : 3;
 
-    let expenses = await getFilteredExpenses(payload, req.user);
+    let expenses = await getFilteredExpenses(payload, req.user, cid);
     if (expenses.length === 0 && Array.isArray(payload.expenses) && payload.expenses.length > 0) {
       const ids = payload.expenses.map(e => e.id).filter(Boolean);
-      expenses = ids.length ? await db.getExpensesByIds(ids) : payload.expenses;
+      expenses = ids.length ? await db.getExpensesByIds(ids, cid) : payload.expenses;
     }
 
     if (expenses.length === 0) {
@@ -265,7 +312,7 @@ const handlePdfExport = async (req, res) => {
         .map(e => e.id);
 
       if (needsExportIds.length > 0) {
-        const syncResult = await syncService.syncExpensesForExport(needsExportIds, {
+        const syncResult = await syncService.syncExpensesForExport(cid, needsExportIds, {
           user: req.user,
           reportId: payload.report_id || null
         });
@@ -277,7 +324,7 @@ const handlePdfExport = async (req, res) => {
           });
         }
         const allIds = expenses.map(e => e.id);
-        const refreshed = await db.getExpensesByIds(allIds);
+        const refreshed = await db.getExpensesByIds(allIds, cid);
         expenses = refreshed.filter(e => e.is_exported && e.sync_status === 'synced');
       }
     }
@@ -304,18 +351,20 @@ const handlePdfExport = async (req, res) => {
       }
     });
 
-    // Header Branding with Logo
-    const logoPath = path.join(__dirname, '../assets/logo.png');
-    if (fs.existsSync(logoPath)) {
+    // Dynamic Company Header Branding with Logo
+    const logoPath = resolveLocalLogoPath(company);
+    let logoRendered = false;
+    if (logoPath) {
       try {
         doc.image(logoPath, 40, 24, { fit: [52, 52] });
+        logoRendered = true;
       } catch (err) {
-        console.warn('Could not render logo in PDF:', err.message);
+        console.warn('Could not render company logo in PDF:', err.message);
       }
     }
 
-    const textX = fs.existsSync(logoPath) ? 102 : 40;
-    doc.fillColor('#0f172a').fontSize(15).font('Helvetica-Bold').text('BRIGHT FLOWERS TRADING LLC', textX, 26);
+    const textX = logoRendered ? 102 : 40;
+    doc.fillColor('#0f172a').fontSize(15).font('Helvetica-Bold').text(companyName.toUpperCase(), textX, 26, { width: 270 });
 
     const uniqueEmployees = [...new Set(expenses.map(e => e.employee_name).filter(Boolean))];
     const claimName = uniqueEmployees.length === 1 ? uniqueEmployees[0] : (uniqueEmployees.length > 1 ? 'Multiple Staff Accounts' : (req.user?.name || 'Employee'));
@@ -340,7 +389,7 @@ const handlePdfExport = async (req, res) => {
     const cardY = 98;
     doc.rect(40, cardY, 175, 48).fillAndStroke('#f8fafc', '#e2e8f0');
     doc.fillColor('#64748b').fontSize(8).font('Helvetica-Bold').text('TOTAL CLAIM EXPENDITURE', 50, cardY + 9);
-    doc.fillColor('#0f172a').fontSize(14).font('Helvetica-Bold').text(`OMR ${totalAmount.toFixed(3)}`, 50, cardY + 23);
+    doc.fillColor('#0f172a').fontSize(14).font('Helvetica-Bold').text(`${currencyCode} ${totalAmount.toFixed(decimals)}`, 50, cardY + 23);
 
     doc.rect(225, cardY, 160, 48).fillAndStroke('#f0fdf4', '#bbf7d0');
     doc.fillColor('#166534').fontSize(8).font('Helvetica-Bold').text('ZOHO BOOKS SYNC STATUS', 235, cardY + 9);
@@ -369,7 +418,7 @@ const handlePdfExport = async (req, res) => {
       doc.text('PROJECT', colX.project, y + 7);
       doc.text('DESCRIPTION', colX.notes, y + 7);
       doc.text('ZOHO REF', colX.zoho, y + 7);
-      doc.text('AMOUNT (OMR)', colX.amount, y + 7, { width: 76, align: 'right' });
+      doc.text(`AMOUNT (${currencyCode})`, colX.amount, y + 7, { width: 76, align: 'right' });
     };
 
     drawTableHeader(currentY);
@@ -405,7 +454,7 @@ const handlePdfExport = async (req, res) => {
       doc.text(zohoRef, colX.zoho, currentY + 3, { width: 62, ellipsis: true });
 
       doc.fillColor('#0f172a').font('Helvetica-Bold').fontSize(8);
-      doc.text(`${parseFloat(exp.amount || 0).toFixed(3)}`, colX.amount, currentY + 3, { width: 76, align: 'right' });
+      doc.text(`${parseFloat(exp.amount || 0).toFixed(decimals)}`, colX.amount, currentY + 3, { width: 76, align: 'right' });
 
       currentY += 21;
     }
@@ -418,7 +467,7 @@ const handlePdfExport = async (req, res) => {
     doc.rect(40, currentY + 2, 515, 26).fill('#e2e8f0');
     doc.fillColor('#0f172a').font('Helvetica-Bold').fontSize(9);
     doc.text('TOTAL CLAIM EXPENSES', 50, currentY + 10);
-    doc.text(`OMR ${totalAmount.toFixed(3)}`, colX.amount, currentY + 10, { width: 76, align: 'right' });
+    doc.text(`${currencyCode} ${totalAmount.toFixed(decimals)}`, colX.amount, currentY + 10, { width: 76, align: 'right' });
 
     currentY += 65;
     if (currentY + 55 > 750) {
@@ -440,7 +489,7 @@ const handlePdfExport = async (req, res) => {
       doc.switchToPage(p);
       doc.fillColor('#94a3b8').fontSize(7).font('Helvetica');
       doc.text(
-        `Page ${p + 1} of ${pages.count}  •  Bright Flowers Trading LLC  •  Export-Synced Petty Cash Statement (${reportNumber})`,
+        `Page ${p + 1} of ${pages.count}  •  ${companyName}  •  Export-Synced Petty Cash Statement (${reportNumber})`,
         40,
         doc.page.height - 28,
         { align: 'center', width: doc.page.width - 80 }

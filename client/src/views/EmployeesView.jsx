@@ -15,14 +15,18 @@ import {
   RefreshCw,
   CloudOff
 } from 'lucide-react';
-import { formatOMR, getSettlementStatus } from '../utils/currency';
+import { formatCurrency, getSettlementStatus, resolveCompanyCurrency } from '../utils/currency';
 
 export default function EmployeesView({
   employees = [],
+  activeCompany = null,
   onOpenEmployeeModal,
   onDeleteEmployee,
   onRefresh
 }) {
+  const { code: currencyCode, decimals: currencyDecimals } = resolveCompanyCurrency(activeCompany);
+  const fmt = (val, showCode = true, allowNegative = false) =>
+    formatCurrency(val, currencyCode, currencyDecimals, showCode, allowNegative);
   const totalHeOwesCompany = employees.reduce((sum, e) => {
     const bal = parseFloat(e.available_balance ?? e.current_balance ?? 0);
     return sum + (bal > 0.0005 ? bal : 0);
@@ -47,10 +51,12 @@ export default function EmployeesView({
             <div className="w-8 h-8 rounded-lg bg-slate-900 text-white flex items-center justify-center">
               <Users className="w-4 h-4" />
             </div>
-            <h2 className="text-base font-bold text-slate-900">Staff Accounts & Petty Cash Ledgers</h2>
+            <h2 className="text-base font-bold text-slate-900">
+              Staff Accounts — {activeCompany?.name || 'Company'}
+            </h2>
           </div>
           <p className="text-xs text-slate-500 mt-1 max-w-xl">
-            Manage employee profiles, Zoho Books petty cash sub-accounts, and view Zoho vs pending local draft balances.
+            Manage employee profiles (1 company per user), Zoho Books petty cash sub-accounts, and Zoho vs local draft balances ({currencyCode}).
           </p>
         </div>
 
@@ -91,7 +97,7 @@ export default function EmployeesView({
         <div className="bg-white p-4 rounded-xl border border-slate-200 shadow-2xs flex items-center justify-between">
           <div>
             <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-500">Staff Owes Co. (Dr)</span>
-            <div className="text-xl font-bold text-emerald-800 mt-1 font-mono">{formatOMR(totalHeOwesCompany)}</div>
+            <div className="text-xl font-bold text-emerald-800 mt-1 font-mono">{fmt(totalHeOwesCompany)}</div>
             <div className="text-[11px] text-slate-500 mt-0.5">Net available debit</div>
           </div>
           <div className="w-8 h-8 rounded-lg bg-emerald-50 text-emerald-700 flex items-center justify-center border border-emerald-200">
@@ -102,7 +108,7 @@ export default function EmployeesView({
         <div className="bg-white p-4 rounded-xl border border-slate-200 shadow-2xs flex items-center justify-between">
           <div>
             <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-500">Co. Owes Staff (Cr)</span>
-            <div className="text-xl font-bold text-amber-800 mt-1 font-mono">{formatOMR(totalCompanyOwesHim)}</div>
+            <div className="text-xl font-bold text-amber-800 mt-1 font-mono">{fmt(totalCompanyOwesHim)}</div>
             <div className="text-[11px] text-slate-500 mt-0.5">Reimbursement due</div>
           </div>
           <div className="w-8 h-8 rounded-lg bg-amber-50 text-amber-700 flex items-center justify-center border border-amber-200">
@@ -113,7 +119,7 @@ export default function EmployeesView({
         <div className="bg-white p-4 rounded-xl border border-slate-200 shadow-2xs flex items-center justify-between">
           <div>
             <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-500">Local Unsynced</span>
-            <div className="text-xl font-bold text-slate-900 mt-1 font-mono">{formatOMR(totalPendingLocalDrafts)}</div>
+            <div className="text-xl font-bold text-slate-900 mt-1 font-mono">{fmt(totalPendingLocalDrafts)}</div>
             <div className="text-[11px] text-amber-700 mt-0.5">Pending export to Zoho</div>
           </div>
           <div className="w-8 h-8 rounded-lg bg-amber-50 text-amber-600 flex items-center justify-center border border-amber-200">
@@ -129,8 +135,8 @@ export default function EmployeesView({
           const zohoBal = parseFloat(emp.zoho_balance ?? availableBal);
           const pendingLocal = parseFloat(emp.pending_export_total || 0);
           const pendingLocalCount = emp.pending_export_count || 0;
-          const isAdmin = emp.role === 'admin';
-          const settlement = getSettlementStatus(availableBal, emp.name || 'Staff');
+          const isAdmin = emp.role === 'admin' || Boolean(emp.is_super_admin);
+          const settlement = getSettlementStatus(availableBal, emp.name || 'Staff', currencyCode, currencyDecimals);
 
           return (
             <div
@@ -235,12 +241,12 @@ export default function EmployeesView({
                   <div className="mt-2 pt-2 border-t border-slate-200/70 space-y-1 text-[11px]">
                     <div className="flex items-center justify-between text-slate-600">
                       <span>Zoho Ledger Balance:</span>
-                      <span className="font-mono font-semibold text-slate-800">{formatOMR(zohoBal, true, true)}</span>
+                      <span className="font-mono font-semibold text-slate-800">{fmt(zohoBal, true, true)}</span>
                     </div>
                     <div className="flex items-center justify-between text-slate-600">
                       <span>Local Unsynced ({pendingLocalCount}):</span>
                       <span className="font-mono font-semibold text-amber-700">
-                        {pendingLocal > 0 ? `-${formatOMR(pendingLocal)}` : formatOMR(0)}
+                        {pendingLocal > 0 ? `-${fmt(pendingLocal)}` : fmt(0)}
                       </span>
                     </div>
                   </div>

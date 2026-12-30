@@ -5,10 +5,12 @@ import {
   Edit2,
   Trash2
 } from 'lucide-react';
-import { formatOMR } from '../utils/currency';
+import { formatCurrency } from '../utils/currency';
 
 export default function ExpenseCard({
   expense,
+  currencyCode = 'OMR',
+  currencyDecimals = 3,
   onEdit,
   onDelete,
   isSelected,
@@ -84,7 +86,7 @@ export default function ExpenseCard({
 
         <div className="flex flex-col items-end justify-between shrink-0 pl-2">
           <span className="text-sm font-bold font-mono text-slate-900 tracking-tight">
-            {formatOMR(expense.amount)}
+            {formatCurrency(expense.amount, currencyCode, currencyDecimals)}
           </span>
 
           <div className="flex items-center space-x-1 mt-2">

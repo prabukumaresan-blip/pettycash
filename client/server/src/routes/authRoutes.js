@@ -1,13 +1,26 @@
 const express = require('express');
 const router = express.Router();
-const { db } = require('../config/supabase');
+const { db, DEFAULT_COMPANY_ID, isSuperAdminUser } = require('../config/supabase');
 const zohoBooksService = require('../services/zohoBooksService');
 const { requireAuth } = require('../middleware/authMiddleware');
 
 function sanitizeEmployee(emp) {
   if (!emp) return null;
   const { password, ...safe } = emp;
-  return safe;
+  return {
+    ...safe,
+    company_id: safe.company_id || DEFAULT_COMPANY_ID,
+    is_super_admin: isSuperAdminUser(safe)
+  };
+}
+
+function sanitizeCompanyBrief(comp) {
+  if (!comp) return null;
+  const { zoho_client_secret, zoho_access_token, zoho_refresh_token, ...safe } = comp;
+  return {
+    ...safe,
+    zoho_is_connected: Boolean(comp.zoho_is_connected && zoho_refresh_token && !String(zoho_refresh_token).includes('demo_'))
+  };
 }
 
 // POST /api/auth/login
@@ -22,14 +35,7 @@ router.post('/login', async (req, res) => {
       });
     }
 
-    const employees = await db.getRawEmployees();
-    const cleanId = identifier.trim().toLowerCase();
-
-    const emp = employees.find(
-      e =>
-        (e.email && e.email.toLowerCase() === cleanId) ||
-        (e.employee_code && e.employee_code.toLowerCase() === cleanId)
-    );
+    const emp = await db.getEmployeeByLogin(identifier);
 
     if (!emp) {
       return res.status(401).json({
@@ -54,32 +60,48 @@ router.post('/login', async (req, res) => {
       });
     }
 
-    // Refresh official Zoho Books closing balance (read-only; NEVER pushes draft expenses!)
+    const empCompanyId = emp.company_id || DEFAULT_COMPANY_ID;
+    const superAdmin = isSuperAdminUser(emp);
+
+    // Check that user's assigned company is active (Super Admin always allowed)
+    const assignedCompany = await db.getCompanyById(empCompanyId);
+    if (!superAdmin && assignedCompany && assignedCompany.is_active === false) {
+      return res.status(403).json({
+        success: false,
+        error: 'Your company account is currently inactive. Please contact your administrator.'
+      });
+    }
+
+    // Refresh official Zoho Books closing balance for user's company (read-only)
     if (emp.petty_cash_account_id) {
       try {
-        const liveBal = await zohoBooksService.getPettyCashBalance(emp.petty_cash_account_id);
+        const liveBal = await zohoBooksService.getPettyCashBalance(empCompanyId, emp.petty_cash_account_id);
         if (typeof liveBal === 'number') {
           await db.updateEmployeeZohoBalance(emp.id, liveBal);
         }
-      } catch (zErr) {
-        console.warn('Could not refresh Zoho balance during login:', zErr.message);
-      }
+      } catch {}
     }
 
     const enrichedEmp = await db.getEmployeeById(emp.id);
+    const accessibleCompanies = superAdmin
+      ? await db.getCompanies(false)
+      : [assignedCompany].filter(Boolean);
+
     const token = `pc-token-${emp.id}`;
 
     res.json({
       success: true,
       token,
-      employee: sanitizeEmployee(enrichedEmp || emp)
+      employee: sanitizeEmployee(enrichedEmp || emp),
+      company: sanitizeCompanyBrief(assignedCompany || accessibleCompanies[0]),
+      companies: accessibleCompanies.map(sanitizeCompanyBrief)
     });
   } catch (err) {
     res.status(500).json({ success: false, error: err.message });
   }
 });
 
-// GET /api/auth/me - Validate current session and return fresh balance summary
+// GET /api/auth/me — Validate session & return fresh profile + accessible companies
 router.get('/me', requireAuth, async (req, res) => {
   try {
     const rawEmp = await db.getEmployeeById(req.user.id);
@@ -87,33 +109,39 @@ router.get('/me', requireAuth, async (req, res) => {
       return res.status(404).json({ success: false, error: 'User profile not found.' });
     }
 
+    const empCompanyId = rawEmp.company_id || DEFAULT_COMPANY_ID;
+    const superAdmin = isSuperAdminUser(rawEmp);
+
     if (rawEmp.petty_cash_account_id) {
       try {
-        const liveBal = await zohoBooksService.getPettyCashBalance(rawEmp.petty_cash_account_id);
+        const liveBal = await zohoBooksService.getPettyCashBalance(empCompanyId, rawEmp.petty_cash_account_id);
         if (typeof liveBal === 'number') {
           await db.updateEmployeeZohoBalance(rawEmp.id, liveBal);
         }
-      } catch {
-        // Soft fail — use cached Zoho balance
-      }
+      } catch {}
     }
 
     const refreshed = await db.getEmployeeById(rawEmp.id);
+    const activeCompany = await db.getCompanyById(req.companyId || empCompanyId);
+    const accessibleCompanies = superAdmin
+      ? await db.getCompanies(false)
+      : [await db.getCompanyById(empCompanyId)].filter(Boolean);
+
     res.json({
       success: true,
-      employee: sanitizeEmployee(refreshed || rawEmp)
+      employee: sanitizeEmployee(refreshed || rawEmp),
+      company: sanitizeCompanyBrief(activeCompany || accessibleCompanies[0]),
+      companies: accessibleCompanies.map(sanitizeCompanyBrief)
     });
   } catch (err) {
     res.status(500).json({ success: false, error: err.message });
   }
 });
 
-// POST /api/auth/logout
 router.post('/logout', (req, res) => {
   res.json({ success: true, message: 'Logged out successfully.' });
 });
 
-// GET /api/auth/demo-accounts
 router.get('/demo-accounts', async (req, res) => {
   res.json({ success: true, accounts: [] });
 });

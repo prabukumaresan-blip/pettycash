@@ -16,11 +16,12 @@ import {
   UploadCloud
 } from 'lucide-react';
 import ExpenseCard from '../components/ExpenseCard';
-import { formatOMR, getSettlementStatus } from '../utils/currency';
+import { formatCurrency, getSettlementStatus, resolveCompanyCurrency } from '../utils/currency';
 
 export default function DashboardView({
   currentEmployee,
   currentUser,
+  activeCompany = null,
   employees = [],
   expenses = [],
   zohoStatus = null,
@@ -31,7 +32,10 @@ export default function DashboardView({
   onViewReceipt
 }) {
   const effectiveUser = currentUser || currentEmployee;
-  const isAdmin = effectiveUser?.role === 'admin';
+  const isAdmin = effectiveUser?.role === 'admin' || Boolean(effectiveUser?.is_super_admin);
+  const { code: currencyCode, decimals: currencyDecimals } = resolveCompanyCurrency(activeCompany);
+  const fmt = (val, showCode = true, allowNegative = false) =>
+    formatCurrency(val, currencyCode, currencyDecimals, showCode, allowNegative);
 
   const [selectedEmployeeFilter, setSelectedEmployeeFilter] = useState('');
   const [searchQuery, setSearchQuery] = useState('');
@@ -81,6 +85,13 @@ export default function DashboardView({
   }, [filteredList]);
 
   useEffect(() => {
+    setSelectedEmployeeFilter('');
+    setSearchQuery('');
+    setSelectedExpenseIds(new Set());
+    setCurrentPage(1);
+  }, [activeCompany?.id]);
+
+  useEffect(() => {
     setCurrentPage(1);
     setSelectedExpenseIds(new Set());
   }, [searchQuery, selectedEmployeeFilter]);
@@ -112,7 +123,7 @@ export default function DashboardView({
   const availableBal = parseFloat(activeAccountOwner?.available_balance ?? activeAccountOwner?.current_balance ?? 0);
   const zohoBal = parseFloat(activeAccountOwner?.zoho_balance ?? availableBal);
   const ownerPendingExportTotal = parseFloat(activeAccountOwner?.pending_export_total ?? 0);
-  const settlement = getSettlementStatus(availableBal, activeAccountOwner?.name || 'Petty Cash');
+  const settlement = getSettlementStatus(availableBal, activeAccountOwner?.name || 'Petty Cash', currencyCode, currencyDecimals);
 
   const handleToggleSelect = (id) => {
     setSelectedExpenseIds((prev) => {
@@ -163,7 +174,7 @@ export default function DashboardView({
                 {settlement.formattedAmount}
               </span>
               <span className="text-xs font-semibold px-2 py-0.5 rounded bg-slate-800 text-slate-300 border border-slate-700">
-                OMR
+                {currencyCode}
               </span>
               <span
                 className={`text-xs font-semibold px-2.5 py-0.5 rounded border ${
@@ -184,13 +195,13 @@ export default function DashboardView({
 
             <div className="flex items-center flex-wrap gap-3 text-[11px] text-slate-400">
               <span>
-                Zoho Ledger: <strong className="font-mono text-slate-200">{formatOMR(zohoBal, true, true)}</strong>
+                Zoho Ledger: <strong className="font-mono text-slate-200">{fmt(zohoBal, true, true)}</strong>
               </span>
               <span>•</span>
               <span>
                 Unexported (Local):{' '}
                 <strong className="font-mono text-amber-300">
-                  {ownerPendingExportTotal > 0 ? `-${formatOMR(ownerPendingExportTotal)}` : formatOMR(0)}
+                  {ownerPendingExportTotal > 0 ? `-${fmt(ownerPendingExportTotal)}` : fmt(0)}
                 </strong>
               </span>
             </div>
@@ -216,7 +227,7 @@ export default function DashboardView({
                 {unexportedExpenses.length}
               </span>
               <span className="text-xs font-mono font-bold text-slate-700">
-                {formatOMR(unexportedTotal)}
+                {fmt(unexportedTotal)}
               </span>
             </div>
             <p className="text-xs text-slate-500 mt-0.5 flex items-center space-x-1.5">
@@ -284,7 +295,7 @@ export default function DashboardView({
               <span className="font-bold">
                 {selectedExpenseIds.size} log{selectedExpenseIds.size === 1 ? '' : 's'} selected
               </span>
-              <span className="text-slate-300 font-mono">({formatOMR(selectedTotal)})</span>
+              <span className="text-slate-300 font-mono">({fmt(selectedTotal)})</span>
               {sortedList.length > paginatedList.length && selectedExpenseIds.size === paginatedList.length && (
                 <button
                   type="button"
@@ -447,7 +458,7 @@ export default function DashboardView({
                         </td>
 
                         <td className="py-3 px-3 text-right font-mono font-bold text-slate-900 whitespace-nowrap">
-                          {formatOMR(exp.amount)}
+                          {fmt(exp.amount)}
                         </td>
 
                         <td className="py-3 px-4 text-right whitespace-nowrap">
@@ -498,6 +509,8 @@ export default function DashboardView({
                 <ExpenseCard
                   key={exp.id}
                   expense={exp}
+                  currencyCode={currencyCode}
+                  currencyDecimals={currencyDecimals}
                   onEdit={onEditExpense}
                   onDelete={onDeleteExpense}
                   isSelected={selectedExpenseIds.has(exp.id)}

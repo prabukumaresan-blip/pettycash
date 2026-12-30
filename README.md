@@ -6,6 +6,11 @@ A mobile-first, enterprise-grade Petty Cash Management Web Application built wit
 
 ## 🌟 Key Highlights & Features
 
+- **Multi-Company & Multi-Zoho Books Architecture:**
+  - **Independent Companies**: Manage multiple legal entities from one portal, each with its own Zoho Books account/organization, OAuth 2.0 credentials, Data Center (`.com`, `.in`, `.eu`, `.com.au`, `.jp`, `.ca`), Chart of Accounts, Projects, Staff, currency (`OMR`, `AED`, `SAR`, `BHD`, `KWD`, `USD`, `INR`, etc.), and company logo/PDF branding.
+  - **Strict Tenant Isolation (1 Company per User)**: Every regular employee and company admin belongs strictly to **one** company (`employees.company_id`). Only the Super Admin (`kumaresan@company.com`) can create/edit companies, switch between companies via the Navbar switcher, and configure Zoho Books across all companies.
+  - **Shared OAuth Callback & Auto-Discovery**: All companies share a single Zoho Redirect URI (`/api/zoho/callback`) using base64url `state` routing, with automatic Organization discovery (`GET /api/zoho/organizations`) and per-company auto-detection of the locked default **Other Expenses** account.
+
 - **Export-Gated Zoho Books Synchronization (Zero Sync Conflicts):**
   - **Local-First Drafts**: Logging, editing, staging, and deleting unexported expenses stays 100% local in the app database — **never** pushed to Zoho Books prematurely.
   - **Single Atomic Export & Sync Gate (`POST /api/reports/export-and-sync`)**: Expenses are synced to Zoho Books **strictly at the time of export** (PDF / CSV / Archive).
