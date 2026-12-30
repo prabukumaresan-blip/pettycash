@@ -1541,46 +1541,103 @@ const db = {
   },
 
   async recalculateBalance(employeeId) {
-    const store = loadLocalData();
-    const emp = (store.employees || []).find(e => e.id === employeeId);
-    if (!emp) return;
-
-    const computed = computeEmployeeBalanceView(emp, store.expenses || []);
-    emp.zoho_balance = computed.zoho_balance;
-    emp.current_balance = computed.available_balance;
-    emp.updated_at = new Date().toISOString();
-    saveLocalData(store);
-
+    if (!employeeId) return;
+    const nowIso = new Date().toISOString();
     const live = await ensureLiveSupabase();
+
     if (live) {
       try {
-        await supabase.from('employees').update({ current_balance: emp.current_balance }).eq('id', employeeId);
-      } catch {}
+        const { data: liveEmp, error: empErr } = await supabase
+          .from('employees')
+          .select('*')
+          .eq('id', employeeId)
+          .maybeSingle();
+
+        if (!empErr && liveEmp) {
+          const cid = liveEmp.company_id || DEFAULT_COMPANY_ID;
+          const liveExpenses = await this.getExpenses({ company_id: cid, employee_id: employeeId });
+          const computed = computeEmployeeBalanceView(liveEmp, liveExpenses);
+          // Preserve official zoho_balance; only update current_balance (available balance after local drafts)
+          const updatePayload = {
+            current_balance: computed.available_balance,
+            updated_at: nowIso
+          };
+          if (liveEmp.zoho_balance === null || liveEmp.zoho_balance === undefined) {
+            updatePayload.zoho_balance = computed.zoho_balance;
+          }
+          await resilientSupabaseWrite('employees', 'update', updatePayload, 'id', employeeId);
+        }
+      } catch (err) {
+        console.warn('Supabase recalculateBalance notice:', err.message);
+      }
+    }
+
+    const store = loadLocalData();
+    const emp = (store.employees || []).find(e => e.id === employeeId);
+    if (emp) {
+      const computed = computeEmployeeBalanceView(emp, store.expenses || []);
+      emp.zoho_balance = computed.zoho_balance;
+      emp.current_balance = computed.available_balance;
+      emp.updated_at = nowIso;
+      saveLocalData(store);
     }
   },
 
-  // Update the official Zoho Books closing balance for an employee (recomputes available balance after local drafts)
+  // Update the official Zoho Books closing balance for an employee in BOTH Supabase & local fallback
+  // Recomputes available_balance = liveZohoBalance - pending_export_total using LIVE Supabase expenses
   async updateEmployeeZohoBalance(employeeId, liveZohoBalance) {
     const parsedZohoBal = parseFloat(liveZohoBalance);
-    if (isNaN(parsedZohoBal)) return;
+    if (!employeeId || isNaN(parsedZohoBal)) return;
+    const nowIso = new Date().toISOString();
+
+    let availableBal = parsedZohoBal;
+    const live = await ensureLiveSupabase();
+
+    if (live) {
+      try {
+        const { data: liveEmp, error: empErr } = await supabase
+          .from('employees')
+          .select('*')
+          .eq('id', employeeId)
+          .maybeSingle();
+
+        if (!empErr && liveEmp) {
+          const cid = liveEmp.company_id || DEFAULT_COMPANY_ID;
+          const liveExpenses = await this.getExpenses({ company_id: cid, employee_id: employeeId });
+          const computed = computeEmployeeBalanceView(
+            { ...liveEmp, zoho_balance: parsedZohoBal },
+            liveExpenses
+          );
+          availableBal = computed.available_balance;
+        }
+
+        await resilientSupabaseWrite(
+          'employees',
+          'update',
+          {
+            zoho_balance: Number(parsedZohoBal.toFixed(3)),
+            current_balance: Number(availableBal.toFixed(3)),
+            updated_at: nowIso
+          },
+          'id',
+          employeeId
+        );
+      } catch (err) {
+        console.warn('Supabase updateEmployeeZohoBalance notice:', err.message);
+      }
+    }
 
     const store = loadLocalData();
     const emp = (store.employees || []).find(e => e.id === employeeId);
-    let availableBal = parsedZohoBal;
     if (emp) {
-      emp.zoho_balance = parsedZohoBal;
-      const computed = computeEmployeeBalanceView(emp, store.expenses || []);
-      emp.current_balance = computed.available_balance;
-      availableBal = computed.available_balance;
-      emp.updated_at = new Date().toISOString();
+      emp.zoho_balance = Number(parsedZohoBal.toFixed(3));
+      if (!live) {
+        const computed = computeEmployeeBalanceView(emp, store.expenses || []);
+        availableBal = computed.available_balance;
+      }
+      emp.current_balance = Number(availableBal.toFixed(3));
+      emp.updated_at = nowIso;
       saveLocalData(store);
-    }
-
-    const live = await ensureLiveSupabase();
-    if (live) {
-      try {
-        await supabase.from('employees').update({ current_balance: availableBal }).eq('id', employeeId);
-      } catch {}
     }
   },
 

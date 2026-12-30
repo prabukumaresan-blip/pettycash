@@ -502,6 +502,8 @@ class ZohoBooksService {
       }
 
       // Refresh live Zoho balances ONLY for employees belonging to this company
+      // Note: Zoho's /chartofaccounts list often returns current_balance=0 without closing_balance,
+      // so only trust explicit closing_balance/bcy_closing_balance; otherwise fetch /chartofaccounts/{id}.
       try {
         const employees = await db.getRawEmployees(cid);
         for (const emp of employees) {
@@ -509,11 +511,9 @@ class ZohoBooksService {
             const accMatch = rawAccounts.find(a => String(a.account_id) === String(emp.petty_cash_account_id));
             if (
               accMatch &&
-              (accMatch.closing_balance !== undefined ||
-                accMatch.bcy_closing_balance !== undefined ||
-                accMatch.current_balance !== undefined)
+              (accMatch.closing_balance !== undefined || accMatch.bcy_closing_balance !== undefined)
             ) {
-              const rawBal = parseFloat(accMatch.closing_balance ?? accMatch.bcy_closing_balance ?? accMatch.current_balance ?? 0);
+              const rawBal = parseFloat(accMatch.closing_balance ?? accMatch.bcy_closing_balance ?? 0);
               const bal = (accMatch.isdebit === false && rawBal > 0) ? -rawBal : rawBal;
               this._balanceCache.set(`${cid}:${emp.petty_cash_account_id}`, { balance: bal, timestamp: Date.now() });
               await db.updateEmployeeZohoBalance(emp.id, bal);
@@ -551,11 +551,19 @@ class ZohoBooksService {
       const response = await this.makeApiRequest(cid, `/chartofaccounts/${accountId}`, 'GET');
       if (response && response.chart_of_account) {
         const coa = response.chart_of_account;
-        if (coa.closing_balance !== undefined || coa.bcy_closing_balance !== undefined) {
-          const rawBal = parseFloat(coa.closing_balance ?? coa.bcy_closing_balance ?? 0);
-          const bal = (coa.isdebit === false && rawBal > 0) ? -rawBal : rawBal;
-          this._balanceCache.set(cacheKey, { balance: bal, timestamp: Date.now() });
-          return bal;
+        const rawCandidate =
+          coa.closing_balance !== undefined && coa.closing_balance !== ''
+            ? coa.closing_balance
+            : (coa.bcy_closing_balance !== undefined && coa.bcy_closing_balance !== ''
+                ? coa.bcy_closing_balance
+                : (coa.current_balance !== undefined && coa.current_balance !== '' ? coa.current_balance : undefined));
+        if (rawCandidate !== undefined) {
+          const rawBal = parseFloat(String(rawCandidate).replace(/,/g, ''));
+          if (!isNaN(rawBal)) {
+            const bal = (coa.isdebit === false && rawBal > 0) ? -rawBal : rawBal;
+            this._balanceCache.set(cacheKey, { balance: bal, timestamp: Date.now() });
+            return bal;
+          }
         }
       }
       return cached ? cached.balance : null;

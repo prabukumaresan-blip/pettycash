@@ -219,6 +219,11 @@ class SyncService {
         }
       }
 
+      // Allow Zoho Books ledger a brief moment to settle newly posted expenses before fetching closing balances
+      if (synced.length > 0 || updated.length > 0) {
+        await new Promise(r => setTimeout(r, 450));
+      }
+
       // Refresh live Zoho balance once per affected employee in this company
       const employeeBalances = {};
       for (const empId of affectedEmployeeIds) {
@@ -239,7 +244,9 @@ class SyncService {
               current_balance: refreshedEmp.current_balance
             };
           }
-        } catch {}
+        } catch (balErr) {
+          console.warn(`Post-export Zoho balance refresh notice (${empId}):`, balErr.message);
+        }
       }
 
       const logStatus = failed.length === 0 ? 'success' : (exportedExpenses.length > 0 ? 'warning' : 'failure');

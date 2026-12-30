@@ -136,7 +136,7 @@ export default function App() {
   }, [currentUser]);
 
   // Load all server-authoritative data for the currently active company
-  const loadAllData = useCallback(async (userOverride = null) => {
+  const loadAllData = useCallback(async (userOverride = null, forceRefreshBalances = false) => {
     const stored = api.getStoredUser();
     const user = userOverride || currentUser || stored;
     if (!user || !stored) return;
@@ -144,7 +144,7 @@ export default function App() {
     try {
       const [compRes, empRes, expRes, zRes, coaRes, projRes] = await Promise.allSettled([
         api.getCompanies(Boolean(user.is_super_admin)),
-        api.getEmployees(),
+        api.getEmployees(forceRefreshBalances),
         api.getExpenses(),
         api.getZohoStatus(),
         api.getChartOfAccounts(),
@@ -409,7 +409,7 @@ export default function App() {
   };
 
   const handleExportSyncComplete = async (result) => {
-    await loadAllData();
+    await loadAllData(null, true);
     if (result?.success) {
       showToast(
         `Exported & synced ${result.exported_count} expense(s) to Zoho Books (${result.report_id})!`,
